@@ -6,8 +6,18 @@
 #include "header/driver/framebuffer.h"
 #include "header/cpu/interrupt.h"
 #include "header/driver/keyboard.h"
-#include "header/driver/disk.h" 
+#include "header/driver/disk.h"
+#include "header/driver/paging.h" 
+
 extern void load_gdt(struct GDTR* gdtr);
+
+void fb_print(uint8_t row, uint8_t col, char *str) {
+    while (*str) {
+        framebuffer_write(row, col++, *str, 0xF, 0);
+        str++;
+    }
+}
+
 
 // Helper mencari karakter terakhir pada suatu baris
 uint8_t find_last_col_in_row(uint8_t row) {
@@ -30,57 +40,64 @@ void kernel_setup(void) {
     pic_remap();
     initialize_idt();
     activate_keyboard_interrupt();
-    
+
     framebuffer_clear();
     framebuffer_set_cursor(0, 0);
-   
-    uint8_t row = 0, col = 0;
+
+    // ================= PAGING TEST ======================
+    void *test_virtual = (void *)0x40000000;  // Virtual address bebas (1GB)
+
+    if (paging_allocate_check(PAGE_FRAME_SIZE))
+        fb_print(0, 0, "CHECK MEMORY: OK");
+    else
+        fb_print(0, 0, "CHECK MEMORY: FAIL");
+
+    if (paging_allocate_user_page_frame(&_paging_kernel_page_directory, test_virtual))
+        fb_print(1, 0, "ALLOC PAGE: SUCCESS");
+    else
+        fb_print(1, 0, "ALLOC PAGE: FAIL");
+
+    uint32_t *mem = (uint32_t *)test_virtual;
+    mem[0] = 0xCAFEBABE;
+    uint32_t read = mem[0];
+
+    if (read == 0xCAFEBABE)
+        fb_print(2, 0, "MEMORY ACCESS: OK");
+    else
+        fb_print(2, 0, "MEMORY ACCESS: FAIL");
+
+    if (paging_free_user_page_frame(&_paging_kernel_page_directory, test_virtual))
+        fb_print(3, 0, "FREE PAGE: SUCCESS");
+    else
+        fb_print(3, 0, "FREE PAGE: FAIL");
+
+    // =====================================================
+
+    // Pindahkan deklarasi ROW & COL ke sini ↓↓
+    uint8_t row = 5, col = 0;
+    framebuffer_set_cursor(row, col);
     keyboard_state_activate();
-    
+
     while (true) {
         char c;
         get_keyboard_buffer(&c);
-        
+
         if (c != 0) {
-            // Enter (pindah baris baru)
             if (c == '\n') {
                 row++;
                 col = 0;
-                
-                if (row >= FRAMEBUFFER_HEIGHT) {
-                    row = FRAMEBUFFER_HEIGHT - 1;
-                }
             }
-            // Backspace
             else if (c == '\b') {
-                if (col > 0) {
+                if (col > 0)
                     col--;
-                } 
-                else if (row > 0) {
-                    row--;
-                    col = find_last_col_in_row(row);  
-                }
-
-                // Hapus karakter di posisi sekarang
-                framebuffer_write(row, col, ' ', 0x7, 0x0);
+                framebuffer_write(row, col, ' ', 0xF, 0);
             }
             else {
-                // Karakter biasa
-                framebuffer_write(row, col, c, 0x7, 0x0);
-                
-                col++;
-                
-                if (col >= FRAMEBUFFER_WIDTH) {
-                    col = 0;
-                    row++;
-                    
-                    if (row >= FRAMEBUFFER_HEIGHT) {
-                        row = FRAMEBUFFER_HEIGHT - 1;
-                    }
-                }
+                framebuffer_write(row, col++, c, 0xF, 0);
             }
-            
+
             framebuffer_set_cursor(row, col);
         }
     }
 }
+
