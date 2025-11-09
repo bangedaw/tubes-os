@@ -1,12 +1,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
-#include <string.h> // Dibutuhkan untuk strlen, memcmp, dll.
-
+#include <string.h>
 // Header dari OS Anda
 #include "header/filesystem/ext2.h"
 #include "header/driver/disk.h"
-#include "header/stdlib/string.h" // Ini adalah implementasi string.c kernel Anda
+
 
 // Global variable untuk simulasi disk
 uint8_t *image_storage;

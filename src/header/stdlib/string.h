@@ -58,4 +58,20 @@ char *strcat(char *dest, const char *src);
 
 size_t strlen(const char *str);
 
+/**
+ * C standard strcmp
+ * Membandingkan dua string.
+ * @return 0 jika sama, <0 jika s1 < s2, >0 jika s1 > s2
+ */
+int strcmp(const char *s1, const char *s2);
+
+/**
+ * Memecah string 'str' berdasarkan 'delim' dan mengisi 'argv'
+ * @param str String yang akan dipecah (akan dimodifikasi!)
+ * @param delim Karakter delimiter (misal: ' ')
+ * @param argv Array pointer char untuk menyimpan hasil token
+ * @return Jumlah token (argc)
+ */
+int strsplit(char *str, char delim, char *argv[]);
+
 #endif

@@ -77,3 +77,36 @@ size_t strlen(const char *str) {
     }
     return len;
 }
+
+int strcmp(const char *s1, const char *s2) {
+    while (*s1 && (*s1 == *s2)) {
+        s1++;
+        s2++;
+    }
+    return *(const unsigned char*)s1 - *(const unsigned char*)s2;
+}
+
+int strsplit(char *str, char delim, char *argv[]) {
+    int argc = 0;
+    char *current = str;
+    char *token_start = str;
+
+    while (*current != '\0') {
+        if (*current == delim) {
+            // Temukan delimiter, ganti dengan null-terminator
+            *current = '\0';
+            if (current != token_start) { // Hindari token kosong jika ada delim ganda
+                argv[argc++] = token_start;
+            }
+            token_start = current + 1;
+        }
+        current++;
+    }
+
+    // Tambahkan token terakhir (setelah delim terakhir atau jika tidak ada delim)
+    if (current != token_start) {
+        argv[argc++] = token_start;
+    }
+
+    return argc;
+}

@@ -40,7 +40,10 @@ run: build
 	qemu-system-i386 -s -S -d int,cpu_reset -no-reboot \
 		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
 		-cdrom $(OUTPUT_FOLDER)/$(ISO_NAME).iso
-
+run-nodbg: build
+	qemu-system-i386 -d int,cpu_reset -no-reboot \
+		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
+		-cdrom $(OUTPUT_FOLDER)/$(ISO_NAME).iso
 # Membangun semua (termasuk memasukkan shell ke disk)
 build: iso insert-shell
 
@@ -123,7 +126,7 @@ disk:
 # Menggunakan gcc host, BUKAN CFLAGS kernel
 inserter: $(SOURCE_FOLDER)/external-inserter.c $(SOURCE_FOLDER)/ext2.c $(SOURCE_FOLDER)/stdlib/string.c
 	@echo Compiling host program inserter...
-	@gcc -g -I$(SOURCE_FOLDER) -o $(OUTPUT_FOLDER)/inserter \
+	@gcc -g -fno-stack-protector -I$(SOURCE_FOLDER) -o $(OUTPUT_FOLDER)/inserter \
 		$(SOURCE_FOLDER)/external-inserter.c \
 		$(SOURCE_FOLDER)/ext2.c \
 		$(SOURCE_FOLDER)/stdlib/string.c

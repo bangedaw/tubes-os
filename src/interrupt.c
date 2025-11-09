@@ -2,7 +2,8 @@
 #include "header/driver/keyboard.h"
 #include "header/cpu/gdt.h" // Diperlukan untuk GDT_KERNEL_DATA_SEGMENT_SELECTOR
 #include "header/driver/framebuffer.h" // Diperlukan untuk Page Fault handler
-
+#include "header/driver/framebuffer.h"
+#include "header/filesystem/ext2.h"
 /**
  * Variabel global untuk TSS.
  *
@@ -56,6 +57,67 @@ void pic_remap(void) {
     out(PIC1_DATA, PIC_DISABLE_ALL_MASK);
     out(PIC2_DATA, PIC_DISABLE_ALL_MASK);
 }
+/**
+ * Syscall handler.
+ * Dipanggil dari main_interrupt_handler ketika int_number == 0x30.
+ * Register 'frame' berisi nilai register user mode.
+ */
+void syscall(struct InterruptFrame frame) {
+    uint32_t eax = frame.cpu.general_and_stack.eax;
+    uint32_t ebx = frame.cpu.general_and_stack.ebx;
+    uint32_t ecx = frame.cpu.general_and_stack.ecx;
+    uint32_t edx = frame.cpu.general_and_stack.edx;
+    
+    // Pointer untuk menyimpan return code (jika ada)
+    int8_t* retcode_ptr;
+
+    switch (eax) {
+        // --- Filesystem Syscalls ---
+        case 0: // FS read()
+            retcode_ptr = (int8_t*) ecx;
+            *retcode_ptr = read(*(struct EXT2DriverRequest*) ebx);
+            break;
+            
+        case 1: // FS read_directory()
+            retcode_ptr = (int8_t*) ecx;
+            *retcode_ptr = read_directory((struct EXT2DriverRequest*) ebx);
+            break;
+
+        case 2: // FS write()
+            retcode_ptr = (int8_t*) ecx;
+            *retcode_ptr = write((struct EXT2DriverRequest*) ebx);
+            break;
+
+        case 3: // FS delete()
+            retcode_ptr = (int8_t*) ecx;
+            *retcode_ptr = delete(*(struct EXT2DriverRequest*) ebx);
+            break;
+
+        // --- Keyboard/Framebuffer Syscalls ---
+        case 4: // Keyboard getchar()
+            get_keyboard_buffer((char*) ebx);
+            break;
+
+        case 5: // Framebuffer putchar()
+            // ebx: char, ecx: fg color
+            framebuffer_putchar((char) ebx, (uint8_t) ecx, 0); // Bg color 0 (hitam)
+            break;
+
+        case 6: // Framebuffer puts()
+            // ebx: char* str, edx: fg color
+            // Kita abaikan ecx (count) dan andalkan null-terminator
+            framebuffer_puts((const char*) ebx, (uint8_t) edx, 0);
+            break;
+
+        case 7: // Activate keyboard
+            keyboard_state_activate();
+            break;
+            
+        default:
+            // Syscall tidak dikenal
+            break;
+    }
+}
 
 void main_interrupt_handler(struct InterruptFrame frame) {
     switch (frame.int_number) {
@@ -71,6 +133,9 @@ void main_interrupt_handler(struct InterruptFrame frame) {
 
         case PIC1_OFFSET + IRQ_KEYBOARD: // Vektor 0x21
             keyboard_isr();
+            break;
+        case 0x30:
+            syscall(frame);
             break;
     }
 

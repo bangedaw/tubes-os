@@ -47,4 +47,24 @@ void framebuffer_set_cursor(uint8_t r, uint8_t c);
  */
 void framebuffer_clear(void);
 
+// ... (isi file framebuffer.h yang sudah ada: framebuffer_write, set_cursor, clear) ...
+
+/**
+ * Menulis satu karakter ke posisi kursor saat ini.
+ * Mengurus newline ('\n'), backspace ('\b'), dan scrolling.
+ *
+ * @param c   Karakter
+ * @param fg  Warna foreground
+ * @param bg  Warna background
+ */
+void framebuffer_putchar(char c, uint8_t fg, uint8_t bg);
+
+/**
+ * Menulis string (null-terminated) ke posisi kursor saat ini.
+ *
+ * @param str String
+ * @param fg  Warna foreground
+ * @param bg  Warna background
+ */
+void framebuffer_puts(const char* str, uint8_t fg, uint8_t bg);
 #endif

@@ -6,8 +6,7 @@
 #include <stddef.h>
 #include "portio.h"
 
-/* -- PIC constants -- */
-// ... (konstanta tetap sama) ...
+/* -- Konstanta PIC (Biarkan) -- */
 #define PIC1_OFFSET          0x20
 #define PIC2_OFFSET          0x28
 #define PIC1                 0x20
@@ -29,8 +28,7 @@
 #define ICW4_BUF_MASTER      0x0C
 #define ICW4_SFNM            0x10
 
-/* -- PICs IRQ list -- */
-// ... (konstanta tetap sama) ...
+/* -- Konstanta IRQ (Biarkan) -- */
 #define IRQ_TIMER        0
 #define IRQ_KEYBOARD     1
 #define IRQ_CASCADE      2
@@ -48,11 +46,9 @@
 #define IRQ_PRIMARY_ATA  14
 #define IRQ_SECOND_ATA   15
 
-// ... (Bagian atas file header/cpu/interrupt.h tetap sama) ...
-
+/* -- TSS (Biarkan) -- */
 extern struct TSSEntry _interrupt_tss_entry;
 struct TSSEntry {
-    // ... (Isi struct TSSEntry tetap sama) ...
     uint32_t prev_tss;
     uint32_t esp0;
     uint32_t ss0;
@@ -61,38 +57,44 @@ struct TSSEntry {
 void set_tss_kernel_current_stack(void);
 
 
+/* --- PERBAIKAN KRITIS UNTUK TRIPLE FAULT --- */
+
 /**
- * CPURegister, store CPU registers values.
- * PERBAIKAN KRITIS: Urutan field dibalik agar sesuai dengan
- * urutan push assembly (pushad, push gs, fs, es, ds).
- * C struct membaca dari alamat memori terendah (paling atas di stack).
+ * CPURegister, menyimpan register yang di-push oleh intsetup.s
+ * Urutan struct C harus sama persis dengan urutan PUSH di assembly.
+ *
+ * intsetup.s mendorong (dari akhir ke awal):
+ * 1. pushad (eax, ecx, edx, ebx, esp_old, ebp, esi, edi)
+ * 2. push ds, es, fs, gs
+ *
+ * Stack (dari alamat terendah ke tertinggi):
+ * [gs] [fs] [es] [ds] [edi] [esi] [ebp] [esp_old] [ebx] [edx] [ecx] [eax]
  */
 struct CPURegister {
-    // Didorong terakhir oleh assembly, jadi dibaca pertama oleh C
+    // Didorong terakhir (push gs) -> alamat terendah
     struct {
-        uint32_t ds; //
-        uint32_t es;
-        uint32_t fs;
         uint32_t gs;
+        uint32_t fs;
+        uint32_t es;
+        uint32_t ds;
     } __attribute__((packed)) segment;
 
-    // Didorong oleh PUSHAD
-    // PUSHAD mendorong: eax, ecx, edx, ebx, esp, ebp, esi, edi
-    // (eax di alamat terendah, edi di alamat tertinggi blok PUSHAD)
+    // Didorong oleh PUSHAD (edi didorong terakhir -> alamat terendah di blok ini)
     struct {
-        uint32_t eax;
-        uint32_t ecx;
-        uint32_t edx;
-        uint32_t ebx;
-        uint32_t esp_old; // Nama diubah agar tidak bentrok
-        uint32_t ebp;
-        uint32_t esi;
         uint32_t edi;
+        uint32_t esi;
+        uint32_t ebp;
+        uint32_t esp_old; // esp sebelum pushad
+        uint32_t ebx;
+        uint32_t edx;
+        uint32_t ecx;
+        uint32_t eax;
     } __attribute__((packed)) general_and_stack;
 } __attribute__((packed));
 
 /**
- * InterruptStack... (struct Anda selanjutnya sudah benar)
+ * InterruptStack: Apa yang di-push CPU secara otomatis
+ * (dan oleh macro di intsetup.s)
  */
 struct InterruptStack {
     uint32_t error_code;
@@ -102,7 +104,8 @@ struct InterruptStack {
 } __attribute__((packed));
 
 /**
- * InterruptFrame... (struct Anda selanjutnya sudah benar)
+ * InterruptFrame: Gambaran stack utuh yang diterima C
+ * (Stack: [CPURegister] [int_number] [InterruptStack])
  */
 struct InterruptFrame {
     struct CPURegister    cpu;
@@ -111,8 +114,7 @@ struct InterruptFrame {
 } __attribute__((packed));
 
 
-
-// ... (Sisa file sudah benar)
+/* --- Sisa file (Biarkan) --- */
 void activate_keyboard_interrupt(void);
 void io_wait(void);
 void pic_ack(uint8_t irq);

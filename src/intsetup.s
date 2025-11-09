@@ -14,23 +14,20 @@ call_generic_handler:
 
     ; --- PERBAIKAN KRITIS ---
     ; Urutan push HARUS sesuai dengan struct CPURegister di interrupt.h
-    ;
-    ; Struct: index, stack, general (dari pushad), lalu segment
     
-    ; 1. Push general, stack, dan index registers (Sesuai urutan PUSHAD)
-    pushad
-
-    ; 2. Push segment registers
-    ; PERBAIKAN: Urutan dibalik agar C struct (gs, fs, es, ds)
-    ; membacanya dengan benar. ds didorong pertama (alamat tertinggi),
-    ; gs didorong terakhir (alamat terendah).
+    ; 1. Push segment registers
+    ; (gs didorong terakhir -> alamat terendah)
     push ds
     push es
     push fs
     push gs
+    
+    ; 2. Push general, stack, dan index registers (Sesuai urutan PUSHAD)
+    ; (edi didorong terakhir -> alamat terendah di blok ini)
+    pushad
     ; --- AKHIR PERBAIKAN ---
 
-    ; Set segment registers to kernel_code before handling interrupt
+    ; Set segment registers to kernel_data (0x10) before handling interrupt
     push eax
     mov ax, 0x10 ; GDT_KERNEL_DATA_SEGMENT_SELECTOR
     mov ds, ax
@@ -44,14 +41,14 @@ call_generic_handler:
     ; secara benar me-map ke register yang di-push di atas.
     call main_interrupt_handler
 
+    ; Restore general-purpose & index register
+    popad
+
     ; Restore segment registers (urutan dibalik dari push)
     pop gs
     pop fs
     pop es
     pop ds
-
-    ; Restore general-purpose & index register
-    popad
 
     ; Restore the esp (interrupt number & error code)
     add esp, 8
@@ -59,7 +56,6 @@ call_generic_handler:
     ; Return to the code that got interrupted
     sti
     iret
-
 
 
 ; Macro for creating interrupt handler that only push interrupt number
