@@ -3,12 +3,9 @@ extern main
 
 section .crt0
 _start:
-    ; (Nantinya, di sini kita akan setup stack, argc, argv)
-    
     call main
-    
-    ; TODO: Panggil syscall exit
-    
-    ; Jika main return, loop selamanya
+    mov ebx,eax
+    mov eax, 10
+    int 0x30
 .hang:
     jmp .hang

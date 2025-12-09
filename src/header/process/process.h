@@ -68,4 +68,7 @@ extern uint8_t process_kernel_stacks[PROCESS_COUNT_MAX][KERNEL_PROCESS_STACK_SIZ
 
 int32_t process_create_user_process(struct EXT2DriverRequest request);
 
+void process_destroy(struct ProcessControlBlock *pcb);
+
+
 #endif

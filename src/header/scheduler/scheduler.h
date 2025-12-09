@@ -33,4 +33,9 @@ void process_context_switch(struct Context *prev_context, struct Context *next_c
  */
 void activate_timer_interrupt(void);
 
+void scheduler_terminate_current_process(void);
+int32_t scheduler_kill_process(uint32_t pid);
+void scheduler_print_processes(void);
+
+
 #endif

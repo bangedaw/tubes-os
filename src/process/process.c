@@ -91,7 +91,7 @@ int32_t process_create_user_process(struct EXT2DriverRequest request) {
     // --- SETUP CONTEXT (TRAMPOLINE) ---
     memset(&pcb->context, 0, sizeof(struct Context));
 
-    // A. Setup Segment Registers (Kernel Mode)
+    // A. Setup Segment Regiters (Kernel Mode)
     pcb->context.cs = GDT_KERNEL_CODE_SEGMENT_SELECTOR; 
     pcb->context.ss0 = GDT_KERNEL_DATA_SEGMENT_SELECTOR; // SS0 penting untuk Interrupt
 
@@ -121,3 +121,17 @@ int32_t process_create_user_process(struct EXT2DriverRequest request) {
 
     return pcb->metadata.pid;
 }
+
+void process_destroy(struct ProcessControlBlock *pcb) {
+    if (pcb->metadata.pid == 0 || pcb->metadata.state == PROCESS_STATE_TERMINATED)
+        return;
+
+    struct PageDirectory *pd = (struct PageDirectory*) pcb->context.page_directory_virtual_addr;
+    paging_free_page_directory(pd);
+
+    pcb->metadata.pid = 0;
+    pcb->metadata.state = PROCESS_STATE_TERMINATED;
+    pcb->memory.page_frame_used_count = 0;
+    pcb->metadata.name[0] = '\0';
+}
+

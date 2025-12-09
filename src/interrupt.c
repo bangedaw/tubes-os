@@ -4,7 +4,13 @@
 #include "header/driver/framebuffer.h"
 #include "header/filesystem/ext2.h"
 #include "header/scheduler/scheduler.h"
+#include "header/scheduler/scheduler.h"
+#include "header/process/process.h"
 
+extern int32_t process_create_user_process(struct EXT2DriverRequest request);
+extern void scheduler_terminate_current_process(void);
+extern int32_t scheduler_kill_process(uint32_t pid);
+extern void scheduler_print_processes(void);
 extern int8_t read_directory(struct EXT2DriverRequest *request);
 extern int8_t read(struct EXT2DriverRequest request);
 extern int8_t write(struct EXT2DriverRequest *request);
@@ -174,7 +180,29 @@ void syscall_handler(struct InterruptFrame frame) {
             framebuffer_clear();
             framebuffer_set_cursor(0, 0);
             break;
+        
+        case 10: // process exit()
+            scheduler_terminate_current_process();
+            break;
 
+        case 11: // exec
+            *((int32_t*) frame.cpu.general.ecx) =
+                process_create_user_process(
+                    *(struct EXT2DriverRequest*) frame.cpu.general.ebx
+                );
+            break;
+
+
+        case 12: // kill(pid)
+            *((int32_t*) frame.cpu.general.ecx) =
+                scheduler_kill_process((uint32_t) frame.cpu.general.ebx);
+            break;
+
+        case 13: // ps()
+            scheduler_print_processes();
+            break;
+        
+            
         default:
             break;
     }

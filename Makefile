@@ -31,8 +31,8 @@ KERNEL_OBJS = $(OUTPUT_FOLDER)/kernel-entrypoint.o \
               $(OUTPUT_FOLDER)/keyboard.o \
               $(OUTPUT_FOLDER)/disk.o \
               $(OUTPUT_FOLDER)/ext2.o \
-			  $(OUTPUT_FOLDER)/process.o \
-			  $(OUTPUT_FOLDER)/scheduler.o \
+              $(OUTPUT_FOLDER)/process.o \
+              $(OUTPUT_FOLDER)/scheduler.o \
               $(OUTPUT_FOLDER)/context-switch.o \
 
 # Target utama
@@ -44,7 +44,7 @@ run: build
 		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
 		-cdrom $(OUTPUT_FOLDER)/$(ISO_NAME).iso
 
-# Membangun semua (termasuk memasukkan shell ke disk)
+# Membangun semua (termasuk memasukkan shell & clock ke disk)
 build: iso insert-files
 
 # Membersihkan file hasil build
@@ -143,7 +143,6 @@ inserter: $(SOURCE_FOLDER)/external-inserter.c $(SOURCE_FOLDER)/ext2.c $(SOURCE_
 		$(SOURCE_FOLDER)/stdlib/string.c
 
 # Meng-compile user-shell (program Ring 3)
-# Menggunakan CFLAGS kernel, karena ini target untuk OS kita
 user-shell: $(SOURCE_FOLDER)/crt0.s $(SOURCE_FOLDER)/user-shell.c $(SOURCE_FOLDER)/stdlib/string.c $(SOURCE_FOLDER)/user-linker.ld
 	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o crt0.o
 	@$(CC) $(CFLAGS) -fno-pie $(SOURCE_FOLDER)/user-shell.c -o user-shell.o
@@ -156,8 +155,16 @@ user-shell: $(SOURCE_FOLDER)/crt0.s $(SOURCE_FOLDER)/user-shell.c $(SOURCE_FOLDE
 	@echo Linking user-shell and generate ELF32 for debugging...
 	@rm -f *.o
 
-# Target bantu untuk memasukkan 'shell' ke 'storage.bin'
-insert-files: inserter user-shell
+# Meng-compile program user clock
+clock: $(SOURCE_FOLDER)/crt0.s $(SOURCE_FOLDER)/clock.c $(SOURCE_FOLDER)/stdlib/string.c $(SOURCE_FOLDER)/user-linker.ld
+	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o crt0.o
+	@$(CC)  $(CFLAGS) -fno-pie $(SOURCE_FOLDER)/clock.c -o clock.o
+	@$(CC)  $(CFLAGS) -fno-pie $(SOURCE_FOLDER)/stdlib/string.c -o string.o
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
+		crt0.o clock.o string.o -o $(OUTPUT_FOLDER)/clock
+
+# Target bantu untuk memasukkan semua file ke storage.bin
+insert-files: inserter user-shell clock
 	@echo Resetting disk image...
 	@rm -f $(OUTPUT_FOLDER)/$(DISK_NAME).bin
 	@qemu-img create -f raw $(OUTPUT_FOLDER)/$(DISK_NAME).bin 4M
@@ -165,8 +172,14 @@ insert-files: inserter user-shell
 	@echo Inserting shell into root directory...
 	@$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/shell 1 $(OUTPUT_FOLDER)/$(DISK_NAME).bin
 	
+	@echo Inserting clock into root directory...
+	@$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/clock 1 $(OUTPUT_FOLDER)/$(DISK_NAME).bin
+	
 	@echo Inserting intro.txt file into root directory...
 	@$(OUTPUT_FOLDER)/inserter src/intro.txt 1 $(OUTPUT_FOLDER)/$(DISK_NAME).bin
 	
 	@echo Inserting wallpaper.txt file into root directory...
 	@$(OUTPUT_FOLDER)/inserter src/wallpaper.txt 1 $(OUTPUT_FOLDER)/$(DISK_NAME).bin
+
+
+

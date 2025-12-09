@@ -12,6 +12,9 @@
 /**
  * @brief Wrapper C untuk memanggil interrupt syscall 0x30
  */
+
+
+
 void syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
     // Pindahkan nilai register C ke register CPU
     __asm__ volatile("mov %0, %%ebx" : /* <Empty> */ : "r"(ebx));
@@ -21,6 +24,23 @@ void syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
     
     // Panggil interrupt
     __asm__ volatile("int $0x30");
+}
+
+int32_t sys_exec(struct EXT2DriverRequest *req) {
+    int32_t pid = -1;
+    syscall(11, (uint32_t) req, (uint32_t) &pid, 0);
+    return pid;
+}
+
+
+int sys_kill(uint32_t pid) {
+    int32_t result = 0;
+    syscall(12, pid, (uint32_t) &result, 0);
+    return result;
+}
+
+void sys_ps(void) {
+    syscall(13, 0, 0, 0);
 }
 
 /** @brief Syscall 6: Mencetak string ke layar */
@@ -46,6 +66,13 @@ int8_t read_file(struct EXT2DriverRequest* req) {
     syscall(0, (uint32_t)req, (uint32_t)&retcode, 0);
     return retcode;
 }
+
+int32_t exec_process(struct EXT2DriverRequest* req) {
+    int32_t pid = -1;
+    syscall(11, (uint32_t)req, (uint32_t)&pid, 0);
+    return pid;
+}
+
 
 /** @brief Syscall 1: Membaca direktori */
 int8_t read_directory(struct EXT2DriverRequest* req) {
@@ -89,6 +116,7 @@ uint32_t current_inode = 1;
 
 // Deklarasi fungsi command
 void cmd_ls();
+void cmd_exec(char* filename);
 void cmd_cat(char* filename);
 void cmd_cd(char* dirname);
 void cmd_mkdir(char* dirname);
@@ -184,6 +212,28 @@ void eval_command() {
         if (argc >= 3) cmd_grep(argv[1], argv[2]);
         else puts("Usage: grep <pattern> <file>\n", ERROR_COLOR);
     }
+
+    else if (strcmp(argv[0], "exec") == 0) {
+        if (argc < 2) {
+            puts("Usage: exec <program>\n", ERROR_COLOR);
+        } else {
+            struct EXT2DriverRequest req = {
+                .buf          = 0,
+                .name         = argv[1],
+                .name_len     = strlen(argv[1]),
+                .parent_inode = current_inode,
+                .buffer_size  = 0
+            };
+
+            int32_t pid = sys_exec(&req);
+            if (pid < 0)
+                puts("exec: failed to start process\n", ERROR_COLOR);
+            else
+                puts("exec: process started\n", DEFAULT_COLOR);
+        }
+    }
+
+
     else if (!strcmp(argv[0], "clear")) {
         cmd_clear();
     }
@@ -290,6 +340,24 @@ void cmd_cat(char* filename) {
     } else {
         puts((char*)file_buffer, DEFAULT_COLOR);
         puts("\n", DEFAULT_COLOR);
+    }
+}
+
+void cmd_exec(char* filename) {
+    struct EXT2DriverRequest req = {
+        .buf         = 0,
+        .name        = filename,
+        .name_len    = strlen(filename),
+        .parent_inode= current_inode,
+        .buffer_size = 0
+    };
+
+    int32_t pid = exec_process(&req);
+
+    if (pid < 0) {
+        puts("exec: failed to start process\n", ERROR_COLOR);
+    } else {
+        puts("exec: process started\n", DEFAULT_COLOR);
     }
 }
 

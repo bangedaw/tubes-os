@@ -17,6 +17,32 @@
 
 static int current_process_index = -1; 
 
+extern void kernel_putchar(char c, uint8_t color);
+extern void kernel_puts(const char* str, uint32_t count, uint8_t color);
+
+static uint32_t str_len(const char *s) {
+    uint32_t n = 0;
+    while (s[n] != '\0') n++;
+    return n;
+}
+
+static void print_uint(uint32_t v) {
+    char buf[12];
+    int n = 0;
+    if (v == 0) {
+        buf[n++] = '0';
+    } else {
+        while (v > 0) {
+            buf[n++] = '0' + (v % 10);
+            v /= 10;
+        }
+    }
+    for (int i = n - 1; i >= 0; i--)
+        kernel_putchar(buf[i], 0x0F);
+}
+
+
+
 void activate_timer_interrupt(void) {
     __asm__ volatile("cli");
     uint32_t pit_timer_counter_to_fire = PIT_TIMER_COUNTER;
@@ -83,3 +109,60 @@ void scheduler_switch_to_next_process(void) {
         process_context_switch(&dummy_context, &next_pcb->context);
     }
 }
+
+void scheduler_terminate_current_process(void) {
+    if (current_process_index < 0)
+        return;
+
+    struct ProcessControlBlock *current = &_process_list[current_process_index];
+
+    current->metadata.state = PROCESS_STATE_TERMINATED;
+    current->metadata.pid   = 0;
+
+    scheduler_switch_to_next_process();
+}
+
+
+int32_t scheduler_kill_process(uint32_t pid) {
+    for (int i = 0; i < PROCESS_COUNT_MAX; i++) {
+        if (_process_list[i].metadata.pid == pid &&
+            _process_list[i].metadata.state != PROCESS_STATE_TERMINATED) {
+
+            process_destroy(&_process_list[i]);
+
+            if (i == current_process_index)
+                scheduler_switch_to_next_process();
+
+            return 0;   // sukses
+        }
+    }
+    return -1;          // pid tidak ditemukan
+}
+
+void scheduler_print_processes(void) {
+    kernel_puts("PID  STATE   NAME\n", 17, 0x0F);
+
+    for (int i = 0; i < PROCESS_COUNT_MAX; i++) {
+        if (_process_list[i].metadata.pid == 0)
+            continue;
+        if (_process_list[i].metadata.state == PROCESS_STATE_TERMINATED)
+            continue;
+
+        print_uint(_process_list[i].metadata.pid);
+        kernel_puts("  ", 2, 0x0F);
+
+        const char *state_str = "UNK";
+        if (_process_list[i].metadata.state == PROCESS_STATE_READY)
+            state_str = "READY";
+        else if (_process_list[i].metadata.state == PROCESS_STATE_RUNNING)
+            state_str = "RUN";
+
+        kernel_puts(state_str, str_len(state_str), 0x0F);
+        kernel_puts("  ", 2, 0x0F);
+
+        uint32_t name_len = str_len(_process_list[i].metadata.name);
+        kernel_puts(_process_list[i].metadata.name, name_len, 0x0F);
+        kernel_puts("\n", 1, 0x0F);
+    }
+}
+
