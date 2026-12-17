@@ -14,6 +14,7 @@
 #include "header/scheduler/scheduler.h"
 #include "header/driver/speaker.h"
 #include "header/cpu/portio.h"
+#include "header/driver/serial.h"
 
 extern void load_gdt(struct GDTR* gdtr);
 extern struct EXT2Superblock superblock;
@@ -52,6 +53,10 @@ static void scroll_screen(void) {
 }
 
 void kernel_putchar(char c, uint8_t color) {
+    // Mirror the console to the serial port so the host can log / test it
+    if (c == '\b') serial_puts("\b \b");
+    else serial_putchar(c);
+
     if (c == '\n') {
         k_row++;
         k_col = 0;
@@ -73,6 +78,42 @@ void kernel_putchar(char c, uint8_t color) {
     }
 
     framebuffer_set_cursor(k_row, k_col);
+}
+
+/**
+ * Clear the screen AND reset the kernel text position, so the next output starts
+ * at the top-left (framebuffer_clear alone left k_row/k_col at the old position).
+ */
+void kernel_clear_screen(void) {
+    framebuffer_clear();
+    k_row = 0;
+    k_col = 0;
+    framebuffer_set_cursor(0, 0);
+}
+
+/**
+ * Move the text cursor by `delta` cells (negative = left) without erasing anything.
+ * Wraps across rows. Used by the shell for line editing.
+ */
+void kernel_move_cursor(int32_t delta) {
+    int32_t position = (int32_t) k_row * FRAMEBUFFER_WIDTH + k_col + delta;
+    int32_t last = FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT - 1;
+    if (position < 0) position = 0;
+    if (position > last) position = last;
+    k_row = position / FRAMEBUFFER_WIDTH;
+    k_col = position % FRAMEBUFFER_WIDTH;
+    framebuffer_set_cursor(k_row, k_col);
+
+    // Mirror on the serial console with ANSI cursor movement (ESC [ n D / ESC [ n C)
+    if (delta != 0) {
+        uint32_t amount = delta < 0 ? (uint32_t) -delta : (uint32_t) delta;
+        char digits[11];
+        int n = 0;
+        do { digits[n++] = '0' + amount % 10; amount /= 10; } while (amount > 0);
+        serial_puts("\x1b[");
+        while (n > 0) serial_putchar(digits[--n]);
+        serial_putchar(delta < 0 ? 'D' : 'C');
+    }
 }
 
 void kernel_puts(const char* str, uint32_t count, uint8_t color) {
@@ -171,14 +212,19 @@ void power_off(void) {
 }
 
 void kernel_setup(void) {
+    serial_init();
+    klog("booting, serial console ready");
     load_gdt(&_gdt_gdtr);
     pic_remap();
     initialize_idt();
     activate_keyboard_interrupt();
     framebuffer_clear();
     framebuffer_set_cursor(0, 0);
+    klog("GDT, IDT and PIC initialized");
 
     initialize_filesystem_ext2();
+    klog("filesystem mounted: %u/%u blocks free, %u inodes free",
+         superblock.s_free_blocks_count, superblock.s_blocks_count, superblock.s_free_inodes_count);
     gdt_install_tss();
     set_tss_register();
 
@@ -196,10 +242,12 @@ void kernel_setup(void) {
     int32_t pid = process_create_user_process(request);
     
     if (pid < 0) {
-        kernel_puts("PANIC: Failed to create shell process\n", 34, 0xC);
+        const char *msg = "PANIC: Failed to create shell process\n";
+        kernel_puts(msg, strlen(msg), 0xC);
         while(true);
     }
 
+    klog("starting scheduler");
     scheduler_init();
     scheduler_switch_to_next_process();
 

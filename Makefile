@@ -36,6 +36,7 @@ KERNEL_OBJS = $(OUTPUT_FOLDER)/kernel-entrypoint.o \
               $(OUTPUT_FOLDER)/context-switch.o \
 			  $(OUTPUT_FOLDER)/cmos.o \
 			  $(OUTPUT_FOLDER)/speaker.o \
+			  $(OUTPUT_FOLDER)/serial.o \
 
 
 # Target utama
@@ -44,6 +45,7 @@ all: build disk
 # Menjalankan QEMU dengan disk image
 run: build
 	qemu-system-i386 -s -S -d int,cpu_reset -no-reboot \
+		-serial file:$(OUTPUT_FOLDER)/serial.log \
 		-machine pcspk-audiodev=snd0 \
 		-audiodev pa,id=snd0,out.latency=20000 \
 		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
@@ -51,15 +53,17 @@ run: build
 
 run-persist: kernel iso
 	qemu-system-i386 -s -S -d int,cpu_reset -no-reboot \
+		-serial file:$(OUTPUT_FOLDER)/serial.log \
 		-machine pcspk-audiodev=snd0 \
 		-audiodev pa,id=snd0,out.latency=20000 \
 		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
 		-cdrom $(OUTPUT_FOLDER)/$(ISO_NAME).iso
 
-# Menjalankan QEMU tanpa debug (no gdb, no logging)
+# Menjalankan QEMU tanpa debug (no gdb). Log kernel & output console muncul di terminal (serial)
 run-nodbg: build
 	qemu-system-i386 \
 		-no-reboot \
+		-serial stdio \
 		-machine pcspk-audiodev=snd0 \
 		-audiodev pa,id=snd0,out.latency=20000 \
 		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
@@ -127,6 +131,9 @@ $(OUTPUT_FOLDER)/cmos.o: $(SOURCE_FOLDER)/driver/cmos.c
 	@$(CC) $(CFLAGS) $< -o $@
 
 $(OUTPUT_FOLDER)/speaker.o: $(SOURCE_FOLDER)/driver/speaker.c
+	@$(CC) $(CFLAGS) $< -o $@
+
+$(OUTPUT_FOLDER)/serial.o: $(SOURCE_FOLDER)/driver/serial.c
 	@$(CC) $(CFLAGS) $< -o $@
 
 # Melakukan linking kernel
