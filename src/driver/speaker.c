@@ -1,5 +1,6 @@
 #include "header/driver/speaker.h"
 #include "header/cpu/portio.h"
+#include "header/scheduler/scheduler.h"
 
 void speaker_play_sound(uint32_t frequency) {
     uint32_t div;
@@ -22,20 +23,21 @@ void speaker_nosound() {
     out(0x61, tmp);
 }
  
+// Boot beep: runs before the timer is enabled, so it has to busy-wait
 void speaker_beep() {
-    speaker_play_sound(500); 
-    for (volatile int i = 0; i < 5000000; i++); 
+    speaker_play_sound(500);
+    for (volatile int i = 0; i < 5000000; i++);
     speaker_nosound();
 }
 
-void speaker_tone(uint32_t frequency, uint32_t duration) {
-    if (frequency > 0) {
+void speaker_tone(uint32_t frequency, uint32_t duration_ms) {
+    // Frequencies below ~19 Hz overflow the 16-bit PIT divisor
+    if (frequency >= 20) {
         speaker_play_sound(frequency);
     }
-    
-    for (volatile uint32_t i = 0; i < duration * 200000; i++); 
-    
-    if (frequency > 0) {
-        speaker_nosound();
-    }
+
+    // Timer based wait: accurate on any CPU speed and does not freeze other processes
+    scheduler_sleep_ms(duration_ms);
+
+    speaker_nosound();
 }

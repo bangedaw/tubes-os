@@ -49,8 +49,8 @@ struct Context {
     uint32_t esp0; 
     uint32_t ss0;
 
-    // Memory
-    struct PageDirectory *page_directory_virtual_addr;
+    // Memory: PHYSICAL address of the page directory (loaded into CR3 by context switch)
+    struct PageDirectory *page_directory_phys_addr;
 } __attribute__((packed));
 
 struct ProcessControlBlock {
@@ -72,7 +72,24 @@ extern struct ProcessControlBlock _process_list[PROCESS_COUNT_MAX];
 
 extern uint8_t process_kernel_stacks[PROCESS_COUNT_MAX][KERNEL_PROCESS_STACK_SIZE];
 
+// User program image is loaded at virtual address 0, limited to 1 MiB (see user-linker.ld)
+#define PROCESS_USER_PROGRAM_BASE      0x00000000u
+#define PROCESS_USER_PROGRAM_MAX_SIZE  0x00100000u
+// User stack occupies the last 4 MiB page below the kernel
+#define PROCESS_USER_STACK_PAGE        0xBFC00000u
+#define PROCESS_USER_STACK_TOP         0xC0000000u
+
+/**
+ * Create a user process from an executable file.
+ * executable_path may be a plain name ("shell") or a path from root ("/bin/hello").
+ * @return pid of the new process, or -1 on failure (no slot / file not found / out of memory)
+ */
 int32_t process_create_user_process(struct ProcessCreateRequest request);
+
+/**
+ * @return PCB of the process currently executing on the CPU, NULL if none
+ */
+struct ProcessControlBlock* process_get_current_running_pcb(void);
 
 /**
  * Menghancurkan process berdasarkan PID.

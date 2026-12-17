@@ -19,6 +19,11 @@ void speaker_nosound();
  */
 void speaker_beep();
 
-void speaker_tone(uint32_t frequency, uint32_t duration);
+/**
+ * Bunyikan nada selama duration_ms milidetik (berbasis timer, butuh scheduler aktif).
+ * @param frequency   Frekuensi (Hz), 0 berarti diam (rest)
+ * @param duration_ms Durasi dalam milidetik
+ */
+void speaker_tone(uint32_t frequency, uint32_t duration_ms);
 
 #endif

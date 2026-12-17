@@ -33,4 +33,21 @@ void process_context_switch(struct Context *prev_context, struct Context *next_c
  */
 void activate_timer_interrupt(void);
 
+/**
+ * Dipanggil oleh handler IRQ0 setiap tick timer (1000 Hz).
+ */
+void scheduler_timer_tick(void);
+
+/**
+ * @return jumlah tick timer sejak scheduler_init() (1 tick ~= 1 ms)
+ */
+uint32_t scheduler_get_ticks(void);
+
+/**
+ * Tunggu minimal `ms` milidetik tanpa busy-loop. CPU di-halt sampai interrupt
+ * berikutnya sehingga proses lain tetap dijadwalkan oleh timer.
+ * Hanya boleh dipanggil setelah scheduler_init() (timer aktif).
+ */
+void scheduler_sleep_ms(uint32_t ms);
+
 #endif
