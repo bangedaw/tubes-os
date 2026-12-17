@@ -12,7 +12,7 @@ DISK_NAME     = storage
 # Flags
 WARNING_CFLAG = -Wall -Wextra -Werror
 DEBUG_CFLAG   = -fshort-wchar -g
-STRIP_CFLAG   = -nostdlib -fno-stack-protector -nostartfiles -nodefaultlibs -ffreestanding
+STRIP_CFLAG   = -nostdlib -fno-stack-protector -nostartfiles -nodefaultlibs -ffreestanding -mgeneral-regs-only
 CFLAGS        = $(DEBUG_CFLAG) $(WARNING_CFLAG) $(STRIP_CFLAG) -m32 -c -I$(SOURCE_FOLDER)
 AFLAGS        = -f elf32 -g -F dwarf
 LFLAGS        = -T $(SOURCE_FOLDER)/linker.ld -melf_i386
@@ -240,7 +240,7 @@ insert-files: inserter user-shell clock hello donut game
 	@$(OUTPUT_FOLDER)/inserter src/script.sh 1 $(OUTPUT_FOLDER)/$(DISK_NAME).bin
 
 	@echo Inserting Bad Apple parts...
-	@for f in src/ba*; do \
+	@for f in src/ba[0-9][0-9][0-9]; do \
 		filename=$$(basename $$f); \
 		echo "Inserting $$filename..."; \
 		$(OUTPUT_FOLDER)/inserter $$f 1 $(OUTPUT_FOLDER)/$(DISK_NAME).bin; \
