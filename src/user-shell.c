@@ -2,6 +2,7 @@
 #include "header/filesystem/ext2.h"
 #include "header/driver/disk.h"
 #include "header/stdlib/string.h"
+#include "header/driver/keyboard.h" // KEY_ARROW_UP, KEY_CTRL_C, ... (key codes only)
 
 #define CMD_BUFFER_SIZE 256
 #define MAX_ARGS 16
@@ -43,10 +44,15 @@
 #define NOTE_C6  1046 // Ref C5
 
 #define BIG_BUFFER_SIZE (256 * 1024)
+// 799 frames over the 3:39 (219 s) original video -> ~274 ms per frame keeps it in sync
+#define BADAPPLE_FRAME_MS 274
 #define VGA_WIDTH 80
 #define VGA_HEIGHT 25
 
-uint8_t fs_buffer[BLOCK_SIZE * 16];
+// Shared buffer for big file operations (badapple frames, cp, grep, sh).
+// Must really be BIG_BUFFER_SIZE: it used to be 8 KB while badapple read 256 KB into it,
+// silently overwriting the shell's other globals.
+uint8_t fs_buffer[BIG_BUFFER_SIZE];
 uint8_t dir_list_buf[BLOCK_SIZE * 4];
 
 struct ProcessCreateRequest {
@@ -81,11 +87,10 @@ void cmd_export();
  * @brief Wrapper C untuk memanggil interrupt syscall 0x30
  */
 void syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
-    __asm__ volatile("mov %0, %%ebx" : /* <Empty> */ : "r"(ebx));
-    __asm__ volatile("mov %0, %%ecx" : /* <Empty> */ : "r"(ecx));
-    __asm__ volatile("mov %0, %%edx" : /* <Empty> */ : "r"(edx));
-    __asm__ volatile("mov %0, %%eax" : /* <Empty> */ : "r"(eax));
-    __asm__ volatile("int $0x30");
+    // Single asm statement with register constraints: the compiler cannot clobber
+    // the argument registers in between, and "memory" tells it the kernel may
+    // write through the pointers we pass (e.g. the return code variables).
+    __asm__ volatile("int $0x30" : : "a"(eax), "b"(ebx), "c"(ecx), "d"(edx) : "memory");
 }
 
 int32_t syscall_exec(struct ProcessCreateRequest* req) {
@@ -156,10 +161,13 @@ void exec_program(char* prog_name, int p_argc, char* p_argv[]) {
     if (!has_slash) {
         char tmp_path[128];
         for (int i = 0; i < path_count; i++) {
+            size_t dir_len = strlen(path_dirs[i]);
+            if (dir_len == 0 || dir_len + 1 + strlen(prog_name) >= sizeof(tmp_path)) continue;
+
             memset(tmp_path, 0, 128);
             strcpy(tmp_path, path_dirs[i]);
-            
-            if (path_dirs[i][strlen(path_dirs[i])-1] != '/') {
+
+            if (path_dirs[i][dir_len - 1] != '/') {
                 strcat(tmp_path, "/");
             }
             strcat(tmp_path, prog_name);
@@ -252,6 +260,10 @@ void save_persistent_path() {
         offset++;
     }
 
+    // Empty PATH: write nothing. A write with buffer_size 0 would create a
+    // *directory* named path.cfg (the FS treats size 0 as mkdir).
+    if (offset == 0) return;
+
     // 3. Tulis file konfigurasi baru
     struct EXT2DriverRequest req_write = {
         .buf = file_content,
@@ -330,7 +342,7 @@ void cmd_ls();
 void cmd_cat(char* filename);
 void cmd_cd(char* dirname);
 void cmd_mkdir(char* dirname);
-void cmd_rm(char* filename);
+void cmd_rm(char* path, bool recursive);
 int cmd_cp(char* src, char* dst);
 void cmd_mv(char* src, char* dst);
 void cmd_find(char* filename);
@@ -345,15 +357,23 @@ void cmd_music();
 void print_logo();
 
 int copy_recursive(uint32_t src_inode, uint32_t dst_parent_inode, char* dst_name);
+uint32_t resolve_path(char* path);
+uint32_t resolve_parent(const char *path, char *name_out);
+bool is_directory_inode(uint32_t inode);
+bool inode_is_within(uint32_t inode, uint32_t ancestor);
+int8_t remove_entry(uint32_t parent, char *name, bool recursive);
+void syscall_sleep(uint32_t ms);
+bool user_wants_quit();
 void find_recursive(uint32_t current_inode, char* current_path, char* target_name);
 
 const char* BUILTIN_CMDS[] = {
     "ls", "cd", "cat", "mkdir", "rm", "cp", "mv", "find", "grep",
-    "clear", "ps", "clock", "kill", "exec", "export", "shutdown", 
-    "help", "badapple", "sh", "music", "game"
+    "clear", "ps", "clock", "kill", "exec", "export", "shutdown",
+    "help", "badapple", "donut", "sh", "music", "game"
 };
 
-const int BUILTIN_COUNT = 19;
+// Computed from the array so adding a command can never desync the count again
+const int BUILTIN_COUNT = sizeof(BUILTIN_CMDS) / sizeof(BUILTIN_CMDS[0]);
 void handle_autocomplete(int* current_idx) {
     if (*current_idx == 0) return;
 
@@ -408,7 +428,7 @@ void handle_autocomplete(int* current_idx) {
     struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) dir_list_buf;
     uint32_t offset = 0;
     
-    while (offset < ls_req.buffer_size) { 
+    while (offset < BLOCK_SIZE) { // a directory is exactly one block
         if (entry->rec_len == 0) break;
 
         if (entry->inode != 0) {
@@ -443,14 +463,74 @@ void handle_autocomplete(int* current_idx) {
     }
 }
 
+/* ============================== COMMAND HISTORY ============================== */
+
+#define HISTORY_SIZE 16
+
+char history[HISTORY_SIZE][CMD_BUFFER_SIZE];
+int history_count = 0; // number of commands stored so far
+
+/**
+ * Get a previously entered command.
+ * @param age 0 = most recent command, 1 = the one before it, ...
+ * @return the command, or NULL if there is no command that old
+ */
+const char* history_get(int age) {
+    int stored = history_count < HISTORY_SIZE ? history_count : HISTORY_SIZE;
+    if (age < 0 || age >= stored) return NULL;
+    // Ring buffer: the newest command lives at index (history_count - 1) % HISTORY_SIZE
+    return history[(history_count - 1 - age) % HISTORY_SIZE];
+}
+
+/**
+ * Store a command that the user just entered (called after Enter is pressed).
+ * Ring buffer: once full, the oldest entry is overwritten (O(1), no shifting).
+ * Empty lines and immediate repeats are skipped (like bash HISTCONTROL=ignoredups).
+ * @param cmd the command line, already '\0' terminated (may be empty)
+ */
+void history_add(const char *cmd) {
+    if (cmd[0] == '\0') return;
+
+    const char *last = history_get(0);
+    if (last != NULL && strcmp(last, cmd) == 0) return;
+
+    char *slot = history[history_count % HISTORY_SIZE];
+    memset(slot, 0, CMD_BUFFER_SIZE);
+    size_t len = strlen(cmd);
+    if (len > CMD_BUFFER_SIZE - 1) len = CMD_BUFFER_SIZE - 1;
+    memcpy(slot, cmd, len);
+    history_count++;
+}
+
+void syscall_sleep(uint32_t ms) {
+    syscall(22, ms, 0, 0);
+}
+
+// Erase the line being typed (on screen and in cmd_buffer) and replace it with text
+void replace_input_line(int *len, const char *text) {
+    while (*len > 0) {
+        syscall(5, (uint32_t)'\b', OUTPUT_COLOR, 0);
+        (*len)--;
+    }
+    int n = strlen(text);
+    if (n > CMD_BUFFER_SIZE - 1) n = CMD_BUFFER_SIZE - 1;
+    memcpy(cmd_buffer, text, n);
+    cmd_buffer[n] = '\0';
+    *len = n;
+    puts(cmd_buffer, OUTPUT_COLOR);
+}
+
 void read_command() {
     int i = 0;
+    int history_cursor = -1; // -1 = typing a new line, k = showing history_get(k)
     char c;
     memset(cmd_buffer, 0, CMD_BUFFER_SIZE);
 
     while (i < CMD_BUFFER_SIZE - 1) {
         c = getchar();
         if (c == 0) {
+            // Nothing typed: give the CPU away instead of spinning
+            syscall_sleep(5);
             continue;
         }
 
@@ -458,21 +538,34 @@ void read_command() {
             cmd_buffer[i] = '\0';
             syscall(5, (uint32_t)'\n', OUTPUT_COLOR, 0);
             syscall_beep();
+            history_add(cmd_buffer);
             return;
+        } else if (c == KEY_CTRL_C) {
+            puts("^C\n", ERROR_COLOR);
+            cmd_buffer[0] = '\0';
+            return;
+        } else if (c == KEY_ARROW_UP || c == KEY_ARROW_DOWN) {
+            int target = history_cursor + (c == KEY_ARROW_UP ? 1 : -1);
+            if (target < -1) continue;
+            const char *entry = (target == -1) ? "" : history_get(target);
+            if (entry == NULL) continue; // no older command
+            history_cursor = target;
+            replace_input_line(&i, entry);
         } else if (c == '\b') {
             if (i > 0) {
                 i--;
                 cmd_buffer[i] = '\0';
                 syscall(5, (uint32_t)'\b', OUTPUT_COLOR, 0);
             }
-        } else if (c == '\t') { 
-            cmd_buffer[i] = '\0'; 
+        } else if (c == '\t') {
+            cmd_buffer[i] = '\0';
             handle_autocomplete(&i);
-        } else {
+        } else if ((unsigned char) c >= 0x20 && (unsigned char) c < 0x7F) {
             cmd_buffer[i] = c;
             syscall(5, (uint32_t)c, OUTPUT_COLOR, 0);
             i++;
         }
+        // Other control / special keys (left/right arrows, Ctrl+letter) are ignored
     }
     cmd_buffer[i] = '\0';
     syscall(5, (uint32_t)'\n', OUTPUT_COLOR, 0);
@@ -518,10 +611,12 @@ void eval_command() {
         }
     }
     else if (!strcmp(argv[0], "rm")) {
-        if (argc >= 2) {
-            cmd_rm(argv[1]);
+        if (argc >= 3 && !strcmp(argv[1], "-r")) {
+            cmd_rm(argv[2], true);
+        } else if (argc >= 2 && strcmp(argv[1], "-r") != 0) {
+            cmd_rm(argv[1], false);
         } else {
-            puts("Usage: rm <file>\n", ERROR_COLOR);
+            puts("Usage: rm [-r] <path>\n", ERROR_COLOR);
         }
     }
     else if (!strcmp(argv[0], "cp")) {
@@ -574,14 +669,16 @@ void eval_command() {
         }
     }
     else if (!strcmp(argv[0], "kill")) {
-        if (argc >= 2) {
-            uint32_t pid = 0;
-            char* s = argv[1];
-            while(*s) { 
-                pid = pid*10 + (*s - '0'); 
-                s++; 
-            }
+        uint32_t pid = 0;
+        bool valid = argc >= 2 && argv[1][0] != '\0' && strlen(argv[1]) <= 5;
+        for (char* s = valid ? argv[1] : ""; *s; s++) {
+            if (*s < '0' || *s > '9') { valid = false; break; }
+            pid = pid * 10 + (*s - '0');
+        }
+        if (valid && pid > 0) {
             syscall_kill(pid);
+        } else {
+            puts("Usage: kill <pid>  (see 'ps')\n", ERROR_COLOR);
         }
     }
     else if (!strcmp(argv[0], "exec")) {
@@ -626,13 +723,16 @@ void eval_command() {
     else if (!strcmp(argv[0], "music")) {
         cmd_music();
     }
+    else if (!strcmp(argv[0], "game")) {
+        exec_program("game", argc, argv);
+    }
     else if (!strcmp(argv[0], "shutdown")) {
         cmd_shutdown();
     }
     else {
-        puts("Unknown command: ", ERROR_COLOR);
-        puts(argv[0], ERROR_COLOR);
-        puts("\n", ERROR_COLOR);
+        // Not a builtin: try to run it as a program (direct path, then PATH),
+        // so "hello a b" works like "exec hello a b"
+        exec_program(argv[0], argc, argv);
     }
 }
 
@@ -683,10 +783,10 @@ void cmd_help() {
     puts("\n--- Available Commands ---\n", HEADER_COLOR);
     puts("Filesystem:\n", DIR_COLOR);
     puts("  ls              - List contents\n", OUTPUT_COLOR);
-    puts("  cd <dir>        - Change directory\n", OUTPUT_COLOR);
+    puts("  cd <path>       - Change directory (/, .., a/b)\n", OUTPUT_COLOR);
     puts("  mkdir <dir>     - Create directory\n", OUTPUT_COLOR);
     puts("  cat <file>      - Show file content\n", OUTPUT_COLOR);
-    puts("  rm <name>       - Remove file/dir\n", OUTPUT_COLOR);
+    puts("  rm [-r] <path>  - Remove file/dir (-r: recursive)\n", OUTPUT_COLOR);
     puts("  cp <src> <dst>  - Copy file/dir\n", OUTPUT_COLOR);
     puts("  mv <src> <dst>  - Move/Rename\n", OUTPUT_COLOR);
     puts("  find <name>     - Search recursively\n", OUTPUT_COLOR);
@@ -695,32 +795,37 @@ void cmd_help() {
     puts("\nSystem:\n", DIR_COLOR);
     puts("  ps              - List processes\n", OUTPUT_COLOR);
     puts("  kill <pid>      - Kill process\n", OUTPUT_COLOR);
-    puts("  exec <prog>     - Execute program\n", OUTPUT_COLOR);
+    puts("  [exec] <prog>   - Execute program (searches PATH)\n", OUTPUT_COLOR);
     puts("  export          - Manage PATH (add/rm/list)\n", OUTPUT_COLOR);
     puts("  sh <file>       - Run shell script\n", OUTPUT_COLOR);
     puts("  clear           - Clear screen\n", OUTPUT_COLOR);
     puts("  shutdown        - Turn off system\n", OUTPUT_COLOR);
     
     puts("\nSpecial:\n", DIR_COLOR);
-    puts("  badapple, donut - Play animation\n", OUTPUT_COLOR);
-    puts("  music           - Play Imperial March\n", OUTPUT_COLOR);
-    puts("\n", OUTPUT_COLOR);
+    puts("  badapple, donut - Play animation (q to quit)\n", OUTPUT_COLOR);
+    puts("  music, game     - Imperial March / guess number\n", OUTPUT_COLOR);
+    puts("Keys: Up/Down history, Tab complete, Ctrl+C cancel\n", 0x08);
 }
 
-void cmd_sh(char* filename) {
-    uint8_t script_buffer[BLOCK_SIZE * 16]; 
+void cmd_sh(char* path) {
+    // Own buffer (not fs_buffer): commands inside the script may use fs_buffer
+    uint8_t script_buffer[BLOCK_SIZE * 16];
+    char name[256];
+    uint32_t parent = resolve_parent(path, name);
     struct EXT2DriverRequest req = {
         .buf = script_buffer,
-        .name = filename,
-        .name_len = strlen(filename),
-        .parent_inode = current_inode,
-        .buffer_size = BLOCK_SIZE * 16
+        .name = name,
+        .name_len = strlen(name),
+        .parent_inode = parent,
+        .buffer_size = sizeof(script_buffer) - 1
     };
-    
-    if (read_file(&req) != 0) {
-        puts("sh: script file not found\n", ERROR_COLOR);
+
+    int8_t ret = parent == 0 ? 3 : read_file(&req);
+    if (ret != 0) {
+        puts(ret == 2 ? "sh: script is too large\n" : "sh: script file not found\n", ERROR_COLOR);
         return;
     }
+    script_buffer[req.buffer_size] = '\0';
     char* script_content = (char*)script_buffer;
     int len = strlen(script_content);
     int line_start = 0;
@@ -804,147 +909,179 @@ void cmd_ls() {
     puts("\n", OUTPUT_COLOR);
 }
 
-void cmd_cat(char* filename) {
-    uint8_t file_buffer[BLOCK_SIZE * 8];
-    memset(file_buffer, 0, BLOCK_SIZE * 8);
+void cmd_cat(char* path) {
+    char name[256];
+    uint32_t parent = resolve_parent(path, name);
     struct EXT2DriverRequest req = {
-        .buf = file_buffer, .name = filename, .name_len = strlen(filename),
-        .parent_inode = current_inode, .buffer_size = BLOCK_SIZE * 8 - 1
+        .buf = fs_buffer, .name = name, .name_len = strlen(name),
+        .parent_inode = parent, .buffer_size = BIG_BUFFER_SIZE
     };
-    
-    int8_t ret = read_file(&req);
-    
+
+    int8_t ret = parent == 0 ? 3 : read_file(&req);
+
     if (ret == 1) {
-        puts("cat: '", ERROR_COLOR); 
-        puts(filename, ERROR_COLOR); 
+        puts("cat: '", ERROR_COLOR);
+        puts(path, ERROR_COLOR);
         puts("' is a directory\n", ERROR_COLOR);
+    } else if (ret == 2) {
+        puts("cat: file is too large\n", ERROR_COLOR);
     } else if (ret == 3) {
         puts("cat: file not found\n", ERROR_COLOR);
     } else if (ret != 0) {
         puts("cat: error reading file\n", ERROR_COLOR);
     } else {
-        puts((char*)file_buffer, OUTPUT_COLOR);
+        // Print exactly file-size bytes (the kernel reports it in buffer_size)
+        syscall(6, (uint32_t) fs_buffer, req.buffer_size, OUTPUT_COLOR);
         puts("\n", OUTPUT_COLOR);
     }
 }
 
-void cmd_cd(char* dirname) {
-    // Handle '..' : go to parent directory (stay at root if already there)
-    if (!strcmp(dirname, "..")) {
-        if (current_inode == 1) return; // already at root
+/**
+ * Apply a (relative or absolute) path to current_path_str, handling "." and "..".
+ * Only called after the path was verified to be an existing directory.
+ */
+void update_path_string(const char *path) {
+    char result[256];
+    char temp[256];
+    strcpy(result, path[0] == '/' ? "/" : current_path_str);
+    strcpy(temp, path);
 
-        uint32_t parent_inode = find_inode(&(struct EXT2DriverRequest){
-            .parent_inode = current_inode,
-            .name = "..",
-            .name_len = 2
-        });
-
-        if (parent_inode == 0) {
-            // Fallback: if lookup failed, do not change state
-            puts("cd: failed to find parent\n", ERROR_COLOR);
-            return;
+    char *segment = strtok(temp, "/");
+    while (segment != NULL) {
+        if (!strcmp(segment, "..")) {
+            int len = strlen(result);
+            while (len > 1 && result[len - 1] != '/') len--; // strip last component
+            if (len > 1) len--;                              // and its '/', except root
+            result[len] = '\0';
+        } else if (strcmp(segment, ".") != 0) {
+            if (strlen(result) + strlen(segment) + 2 > sizeof(result)) break;
+            if (strcmp(result, "/") != 0) strcat(result, "/");
+            strcat(result, segment);
         }
-
-        current_inode = parent_inode;
-
-        // Trim last component from current_path_str
-        size_t len = strlen(current_path_str);
-        if (len > 1) {
-            // Remove trailing slash if any (except root)
-            if (current_path_str[len - 1] == '/' && len > 1) {
-                current_path_str[len - 1] = '\0';
-                len--;
-            }
-
-            // Find last '/'
-            while (len > 0 && current_path_str[len - 1] != '/') {
-                len--;
-            }
-
-            if (len == 0) {
-                strcpy(current_path_str, "/");
-            } else if (len == 1) {
-                current_path_str[1] = '\0';
-            } else {
-                current_path_str[len - 1] = '\0'; // keep trailing slash trimmed
-            }
-        }
-        return;
+        segment = strtok(NULL, "/");
     }
-    // Handle '.'
-    if (!strcmp(dirname, ".")) return;
+    strcpy(current_path_str, result);
+}
 
-    struct EXT2DriverRequest req = {0};
-    req.parent_inode = current_inode;
-    req.name = dirname;
-    req.name_len = strlen(dirname);
-
-    uint32_t new_inode = find_inode(&req);
-
-    if (new_inode == 0) {
+void cmd_cd(char* path) {
+    // Supports "..", ".", "/", "a/b", "../x", "/folder1/sub", ...
+    uint32_t target = resolve_path(path);
+    if (target == 0) {
         puts("cd: directory not found\n", ERROR_COLOR);
         return;
     }
-
-    uint8_t dummy_buf[1];
-    req.buf = dummy_buf; req.buffer_size = 1;
-
-    int8_t ret = read_directory(&req);
-
-    if (ret == 1) {
+    if (!is_directory_inode(target)) {
         puts("cd: not a directory\n", ERROR_COLOR);
-    } else if (ret == 0 || ret == 2) {
-        current_inode = new_inode;
-        
-        // Update UI Path string (Simplified: just append)
-        if (strcmp(current_path_str, "/") != 0) {
-            strcat(current_path_str, "/");
-        }
-        strcat(current_path_str, dirname);
-    } else {
-        puts("cd: read error\n", ERROR_COLOR);
+        return;
     }
+    current_inode = target;
+    update_path_string(path);
 }
 
-void cmd_mkdir(char* dirname) {
+void cmd_mkdir(char* path) {
+    char name[256];
+    uint32_t parent = resolve_parent(path, name);
+    if (parent == 0 || name[0] == '\0') {
+        puts("mkdir: parent directory not found\n", ERROR_COLOR);
+        return;
+    }
     struct EXT2DriverRequest req = {0};
-    req.parent_inode = current_inode;
-    req.name = dirname;
-    req.name_len = strlen(dirname);
-    req.buffer_size = 0; 
+    req.parent_inode = parent;
+    req.name = name;
+    req.name_len = strlen(name);
+    req.buffer_size = 0;
     int8_t ret = write_file(&req);
-    
+
     if (ret == 1) {
-        puts("mkdir: directory already exists\n", ERROR_COLOR);
+        puts("mkdir: file or directory already exists\n", ERROR_COLOR);
     } else if (ret != 0) {
-        puts("mkdir: an error occurred\n", ERROR_COLOR);
+        puts("mkdir: failed (disk or directory full?)\n", ERROR_COLOR);
     }
 }
 
-void cmd_rm(char* filename) {
-    struct EXT2DriverRequest req = {0};
-    req.parent_inode = current_inode;
-    req.name = filename;
-    req.name_len = strlen(filename);
+/**
+ * Delete parent/name. If it is a non-empty directory and recursive is true,
+ * its content is deleted first.
+ * @return kernel delete code (0 success, 1 not found, 2 not empty, -1 error)
+ */
+int8_t remove_entry(uint32_t parent, char *name, bool recursive) {
+    struct EXT2DriverRequest req = { .parent_inode = parent, .name = name, .name_len = strlen(name) };
     int8_t ret = delete_file(&req);
-    
-    if (ret == 1) {
+    if (ret != 2 || !recursive) return ret;
+
+    // Directory not empty: delete children first. Directories are a single block,
+    // and we iterate over our own copy, so deleting while iterating is safe.
+    uint32_t dir_inode = find_inode(&req);
+    uint8_t dir_buf[BLOCK_SIZE];
+    struct EXT2DriverRequest ls = {
+        .buf = dir_buf, .name = ".", .name_len = 1, .parent_inode = dir_inode, .buffer_size = BLOCK_SIZE
+    };
+    if (read_directory(&ls) != 0) return -1;
+
+    uint32_t offset = 0;
+    while (offset < BLOCK_SIZE) {
+        struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*)(dir_buf + offset);
+        if (entry->rec_len == 0) break;
+        if (entry->inode != 0) {
+            char child[256];
+            memcpy(child, (char*) entry + sizeof(struct EXT2DirectoryEntry), entry->name_len);
+            child[entry->name_len] = '\0';
+            if (strcmp(child, ".") != 0 && strcmp(child, "..") != 0) {
+                int8_t child_ret = remove_entry(dir_inode, child, true);
+                if (child_ret != 0) return child_ret;
+            }
+        }
+        offset += entry->rec_len;
+    }
+    return delete_file(&req);
+}
+
+void cmd_rm(char* path, bool recursive) {
+    char name[256];
+    uint32_t parent = resolve_parent(path, name);
+    struct EXT2DriverRequest req = { .parent_inode = parent, .name = name, .name_len = strlen(name) };
+    uint32_t target = parent == 0 ? 0 : find_inode(&req);
+    if (target == 0) {
         puts("rm: file or directory not found\n", ERROR_COLOR);
-    } else if (ret == 2) {
-        puts("rm: directory is not empty\n", ERROR_COLOR);
+        return;
+    }
+    // Deleting the current directory (or one of its parents) would leave the shell
+    // inside a directory that no longer exists
+    if (inode_is_within(current_inode, target)) {
+        puts("rm: cannot remove the current directory or its parent\n", ERROR_COLOR);
+        return;
+    }
+
+    int8_t ret = remove_entry(parent, name, recursive);
+    if (ret == 2) {
+        puts("rm: directory is not empty (use rm -r)\n", ERROR_COLOR);
     } else if (ret != 0) {
         puts("rm: an error occurred\n", ERROR_COLOR);
     }
 }
 
-int copy_recursive(uint32_t src_inode, uint32_t dst_parent_inode, char* dst_name) {
-    struct EXT2DriverRequest req_check = {
-        .buf = NULL, .name = ".", .name_len = 1,
-        .parent_inode = src_inode, .buffer_size = 0
+/**
+ * Copy one regular file using the shared fs_buffer. The size comes from the kernel,
+ * so binary files (containing '\0') are copied completely.
+ * @return 0 on success, -1 read error, otherwise the write error code
+ */
+int copy_file(uint32_t src_parent, char *src_name, uint32_t dst_parent, char *dst_name) {
+    struct EXT2DriverRequest r = {
+        .buf = fs_buffer, .name = src_name, .name_len = strlen(src_name),
+        .parent_inode = src_parent, .buffer_size = BIG_BUFFER_SIZE
     };
-    int8_t check_ret = read_directory(&req_check);
-    if (check_ret == 1) return -1;
-    
+    if (read_file(&r) != 0) return -1;
+
+    struct EXT2DriverRequest w = {
+        .buf = fs_buffer, .name = dst_name, .name_len = strlen(dst_name),
+        .parent_inode = dst_parent, .buffer_size = r.buffer_size
+    };
+    return write_file(&w);
+}
+
+int copy_recursive(uint32_t src_inode, uint32_t dst_parent_inode, char* dst_name) {
+    if (!is_directory_inode(src_inode)) return -1;
+
     struct EXT2DriverRequest req_mk = {
         .buf = NULL, .name = dst_name, .name_len = strlen(dst_name),
         .parent_inode = dst_parent_inode, .buffer_size = 0
@@ -963,29 +1100,17 @@ int copy_recursive(uint32_t src_inode, uint32_t dst_parent_inode, char* dst_name
 
     struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)dir_buf;
     uint32_t offset = 0;
-    while (offset < BLOCK_SIZE * 4) {
+    while (offset < BLOCK_SIZE) { // a directory is exactly one block
         if (entry->inode != 0) {
             char name[256];
             memset(name, 0, 256);
             memcpy(name, (void*)entry + sizeof(struct EXT2DirectoryEntry), entry->name_len);
 
             if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
-                if (entry->file_type == EXT2_FT_DIR) {
-                    copy_recursive(entry->inode, new_dst_inode, name);
-                } else {
-                    uint8_t file_buf[BLOCK_SIZE * 8];
-                    struct EXT2DriverRequest r = {
-                        .buf = file_buf, .name = name, .name_len = strlen(name),
-                        .parent_inode = src_inode, .buffer_size = sizeof(file_buf)
-                    };
-                    if (read_file(&r) == 0) {
-                        struct EXT2DriverRequest w = {
-                            .buf = file_buf, .name = name, .name_len = strlen(name),
-                            .parent_inode = new_dst_inode, .buffer_size = strlen((char*)file_buf) 
-                        };
-                        write_file(&w);
-                    }
-                }
+                int child_ret = (entry->file_type == EXT2_FT_DIR)
+                    ? copy_recursive(entry->inode, new_dst_inode, name)
+                    : copy_file(src_inode, name, new_dst_inode, name);
+                if (child_ret != 0) return -1;
             }
         }
         offset += entry->rec_len;
@@ -995,8 +1120,35 @@ int copy_recursive(uint32_t src_inode, uint32_t dst_parent_inode, char* dst_name
     return 0;
 }
 
+/* ================================ PATH HELPERS ================================ */
+
+/**
+ * @return true if inode is a directory. find_entry_in_dir only succeeds on
+ * directories, and every directory contains "." pointing to itself.
+ */
+bool is_directory_inode(uint32_t inode) {
+    struct EXT2DriverRequest req = { .parent_inode = inode, .name = ".", .name_len = 1 };
+    return inode != 0 && find_inode(&req) == inode;
+}
+
+/**
+ * @return true if `inode` is `ancestor` itself or lies somewhere below it
+ * (walks up through ".." entries until the root)
+ */
+bool inode_is_within(uint32_t inode, uint32_t ancestor) {
+    for (int depth = 0; depth < 64 && inode != 0; depth++) {
+        if (inode == ancestor) return true;
+        if (inode == 1) return false;
+        struct EXT2DriverRequest req = { .parent_inode = inode, .name = "..", .name_len = 2 };
+        inode = find_inode(&req);
+    }
+    return false;
+}
+
 uint32_t resolve_path(char* path) {
     char temp_path[256];
+    memset(temp_path, 0, sizeof(temp_path));
+    if (strlen(path) >= sizeof(temp_path)) return 0;
     strcpy(temp_path, path);
     uint32_t curr_inode = current_inode;
     if (path[0] == '/') {
@@ -1014,6 +1166,35 @@ uint32_t resolve_path(char* path) {
         segment = strtok(NULL, "/");
     }
     return curr_inode;
+}
+
+/**
+ * Split "dir/sub/name" into the inode of "dir/sub" and "name".
+ * Relative paths start at the current directory, "/x" starts at root.
+ * @param name_out buffer of at least 256 bytes
+ * @return inode of the parent directory, 0 if it does not exist
+ */
+uint32_t resolve_parent(const char *path, char *name_out) {
+    int len = strlen(path);
+    while (len > 1 && path[len - 1] == '/') len--; // ignore trailing '/'
+    if (len >= 256) return 0;
+
+    int slash = -1;
+    for (int i = len - 1; i >= 0; i--) {
+        if (path[i] == '/') { slash = i; break; }
+    }
+
+    memcpy(name_out, path + slash + 1, len - slash - 1);
+    name_out[len - slash - 1] = '\0';
+
+    if (slash == -1) return current_inode;
+    if (slash == 0)  return 1;
+
+    char parent_path[256];
+    memcpy(parent_path, path, slash);
+    parent_path[slash] = '\0';
+    uint32_t parent = resolve_path(parent_path);
+    return is_directory_inode(parent) ? parent : 0;
 }
 
 void resolve_destination(char* src_path, char* dst_path, uint32_t* final_parent_inode, char* final_name) {
@@ -1047,10 +1228,8 @@ void resolve_destination(char* src_path, char* dst_path, uint32_t* final_parent_
         };
         uint32_t possible_dir = find_inode(&req_check);
         if (possible_dir != 0) {
-            struct EXT2DriverRequest req_is_dir = {
-                .buf = NULL, .name = ".", .name_len = 1, .parent_inode = possible_dir, .buffer_size = 0
-            };
-            if (read_directory(&req_is_dir) != 1) { 
+            // Destination exists: copy INTO it only if it really is a directory
+            if (is_directory_inode(possible_dir)) {
                 *final_parent_inode = possible_dir;
                 int src_len = strlen(src_path);
                 int s_idx = -1;
@@ -1116,41 +1295,45 @@ int cmd_cp(char* src, char* dst) {
         return -1;
     }
 
-    uint8_t dummy[1];
-    struct EXT2DriverRequest req_type = {
-        .buf = dummy, .name = src_filename, .name_len = strlen(src_filename), 
-        .parent_inode = src_parent_inode, .buffer_size = 1
-    };
-    int8_t ret = read_directory(&req_type);
-
-    if (ret == 1) { 
-        uint8_t buf[BLOCK_SIZE * 8];
-        memset(buf, 0, sizeof(buf));
-        req_type.buf = buf;
-        req_type.buffer_size = sizeof(buf);
-        
-        if (read_file(&req_type) == 0) {
-            struct EXT2DriverRequest req_write = {
-                .buf = buf, .name = dst_filename, .name_len = strlen(dst_filename),
-                .parent_inode = dst_parent_inode, .buffer_size = strlen((char*)buf)
-            };
-            if (write_file(&req_write) != 0) {
-                puts("cp: error writing\n", ERROR_COLOR);
-                return -1;
-            }
-        } else {
-            puts("cp: error reading source\n", ERROR_COLOR);
-            return -1;
+    if (!is_directory_inode(src_inode)) {
+        int ret = copy_file(src_parent_inode, src_filename, dst_parent_inode, dst_filename);
+        if (ret == 1) {
+            puts("cp: destination already exists\n", ERROR_COLOR);
+        } else if (ret == -1) {
+            puts("cp: error reading source (file too large?)\n", ERROR_COLOR);
+        } else if (ret != 0) {
+            puts("cp: error writing (disk or directory full?)\n", ERROR_COLOR);
         }
-    } else { 
-        if (copy_recursive(src_inode, dst_parent_inode, dst_filename) != 0) return -1;
+        return ret == 0 ? 0 : -1;
+    }
+
+    // Copying a directory into itself would recurse forever
+    if (inode_is_within(dst_parent_inode, src_inode)) {
+        puts("cp: cannot copy a directory into itself\n", ERROR_COLOR);
+        return -1;
+    }
+    if (copy_recursive(src_inode, dst_parent_inode, dst_filename) != 0) {
+        puts("cp: failed to copy directory\n", ERROR_COLOR);
+        return -1;
     }
     return 0;
 }
 
 void cmd_mv(char* src, char* dst) {
+    char src_name[256];
+    uint32_t src_parent = resolve_parent(src, src_name);
+    struct EXT2DriverRequest req = { .parent_inode = src_parent, .name = src_name, .name_len = strlen(src_name) };
+    uint32_t src_inode = src_parent == 0 ? 0 : find_inode(&req);
+    if (src_inode != 0 && inode_is_within(current_inode, src_inode)) {
+        puts("mv: cannot move the current directory or its parent\n", ERROR_COLOR);
+        return;
+    }
+
+    // Copy then delete the original (recursively, so non-empty directories move too)
     if (cmd_cp(src, dst) == 0) {
-        cmd_rm(src);
+        if (remove_entry(src_parent, src_name, true) != 0) {
+            puts("mv: copied, but failed to remove source\n", ERROR_COLOR);
+        }
     } else {
         puts("mv: failed to move\n", ERROR_COLOR);
     }
@@ -1168,7 +1351,7 @@ void find_recursive(uint32_t current_inode, char* current_path, char* target_nam
     struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)dir_buf;
     uint32_t offset = 0;
 
-    while (offset < BLOCK_SIZE * 4) {
+    while (offset < BLOCK_SIZE) { // a directory is exactly one block
         if (entry->inode != 0) {
             char name[256];
             memset(name, 0, 256);
@@ -1203,21 +1386,22 @@ void cmd_find(char* filename) {
     find_recursive(current_inode, "./", filename);
 }
 
-void cmd_grep(char* pattern, char* filename) {
-    uint8_t buf[BLOCK_SIZE * 16];
-    memset(buf, 0, sizeof(buf));
+void cmd_grep(char* pattern, char* path) {
+    char name[256];
+    uint32_t parent = resolve_parent(path, name);
     struct EXT2DriverRequest req = {
-        .buf = buf, .name = filename, .name_len = strlen(filename),
-        .parent_inode = current_inode, .buffer_size = sizeof(buf)
+        .buf = fs_buffer, .name = name, .name_len = strlen(name),
+        .parent_inode = parent, .buffer_size = BIG_BUFFER_SIZE - 1
     };
 
-    int8_t ret = read_file(&req);
+    int8_t ret = parent == 0 ? 3 : read_file(&req);
     if (ret != 0) {
-        puts("grep: file not found\n", ERROR_COLOR);
+        puts(ret == 2 ? "grep: file is too large\n" : "grep: file not found\n", ERROR_COLOR);
         return;
     }
+    fs_buffer[req.buffer_size] = '\0'; // terminate at the real file size
 
-    char* content = (char*)buf;
+    char* content = (char*)fs_buffer;
     char* line = strtok(content, "\n");
     while (line != NULL) {
         // Simple substring check
@@ -1443,26 +1627,24 @@ void cmd_music() {
         {0, 0}
     };
 
+    puts("(press q or Ctrl+C to stop)\n", 0x08);
     for (int repeat = 0; repeat < 2; repeat++) {
-        
+
         if (repeat > 0) {
-            for (volatile int d = 0; d < 5000000; d++);
+            syscall_sleep(500);
         }
 
         int i = 0;
         while (song[i][1] != 0) { // Loop sampai durasi 0 (akhir array)
-            uint32_t freq = song[i][0];
-            uint32_t dur = song[i][1];
+            // Durasi dalam milidetik; frekuensi 0 = istirahat (diam).
+            // Kernel memakai timer, jadi tempo sama di CPU cepat maupun lambat.
+            syscall_tone(song[i][0], song[i][1]);
+            syscall_sleep(20); // jeda kecil antar nada agar nada berulang terdengar terpisah
 
-            if (freq == 0) {
-                // Istirahat (Delay tanpa suara)
-                syscall_tone(0, dur);
-            } else {
-                syscall_tone(freq, dur);
+            if (user_wants_quit()) {
+                puts("Music stopped.\n", 0x07);
+                return;
             }
-            
-            for (volatile int d = 0; d < 80000; d++); 
-            
             i++;
         }
     }
@@ -1470,10 +1652,31 @@ void cmd_music() {
     puts("Music finished.\n", 0x07);
 }
 
-void sleep_frames(uint32_t count) {
-    for (uint32_t i = 0; i < count * 3700000; i++) {
-        __asm__ volatile("nop");
+uint32_t syscall_get_ticks() {
+    uint32_t ticks = 0;
+    syscall(21, (uint32_t)&ticks, 0, 0);
+    return ticks;
+}
+
+/**
+ * Sleep until the next frame deadline. Time spent reading / drawing the frame is
+ * subtracted, so the frame rate is steady and independent of the CPU speed
+ * (the old nop-loop delay had to be re-tuned for every machine).
+ */
+void wait_next_frame(uint32_t *deadline, uint32_t period_ms) {
+    *deadline += period_ms;
+    uint32_t now = syscall_get_ticks();
+    if ((int32_t) (*deadline - now) > 0) {
+        syscall_sleep(*deadline - now);
+    } else {
+        *deadline = now; // running late: do not try to catch up with a burst of frames
     }
+}
+
+// Non-blocking check for 'q' / Ctrl+C (consumes one pending key)
+bool user_wants_quit() {
+    char c = getchar();
+    return c == 'q' || c == 'Q' || c == KEY_CTRL_C;
 }
 
 void syscall_framebuffer_write(uint8_t* buffer) {
@@ -1494,9 +1697,10 @@ void cmd_badapple() {
         vga_buffer[i * 2 + 1] = 0x00; // Hitam penuh
     }
 
-    int fb_idx = 0;       
-    int line_count = 0;   
-    int col_counter = 0;  
+    int fb_idx = 0;
+    int line_count = 0;
+    int col_counter = 0;
+    uint32_t deadline = syscall_get_ticks();
 
     while (is_running) {
         filename[0] = 'b';
@@ -1506,27 +1710,25 @@ void cmd_badapple() {
         filename[4] = '0' + (part_index % 10);
         filename[5] = '\0';
 
-        memset(fs_buffer, 0, BIG_BUFFER_SIZE);
-
         struct EXT2DriverRequest req = {
             .buf = fs_buffer,
             .name = filename,
             .name_len = 5,
             .parent_inode = 1,
-            .buffer_size = BIG_BUFFER_SIZE - 1
+            .buffer_size = BIG_BUFFER_SIZE
         };
 
         int8_t ret = read_file(&req);
-        
+
         if (ret != 0) {
-            puts("\nVideo stopped/ended at file: ", HEADER_COLOR);
-            puts(filename, HEADER_COLOR);
-            puts("\n", HEADER_COLOR);
-            break; 
+            if (part_index == 0) {
+                puts("\nBad Apple data (ba000...) not found in /\n", ERROR_COLOR);
+            }
+            break; // no more parts: video finished
         }
 
         char* content = (char*)fs_buffer;
-        int len = strlen(content); 
+        int len = req.buffer_size; // real file size reported by the kernel
 
         if (len == 0) {
             puts("\n[DEBUG] Warning: File found but EMPTY: ", 0x0C);
@@ -1536,7 +1738,7 @@ void cmd_badapple() {
             continue; 
         }
 
-        for (int i = 0; i < len; i++) {
+        for (int i = 0; i < len && is_running; i++) {
             char c = content[i];
 
             if (c == '\r') continue;
@@ -1572,24 +1774,25 @@ void cmd_badapple() {
 
             if (line_count >= VGA_HEIGHT) {
                 syscall_framebuffer_write(vga_buffer);
-                
-                sleep_frames(1); 
-                
+
+                wait_next_frame(&deadline, BADAPPLE_FRAME_MS);
+                if (user_wants_quit()) is_running = false;
+
                 line_count = 0;
                 fb_idx = 0;
                 col_counter = 0;
             }
         }
         
-        if (line_count > 0 || col_counter > 0) {
+        if (is_running && (line_count > 0 || col_counter > 0)) {
             while (fb_idx < VGA_WIDTH * VGA_HEIGHT) {
                 vga_buffer[fb_idx * 2] = ' ';
                 vga_buffer[fb_idx * 2 + 1] = 0x00;
                 fb_idx++;
             }
             syscall_framebuffer_write(vga_buffer);
-            sleep_frames(1);
-            
+            wait_next_frame(&deadline, BADAPPLE_FRAME_MS);
+
             line_count = 0;
             fb_idx = 0;
             col_counter = 0;
@@ -1598,6 +1801,8 @@ void cmd_badapple() {
         part_index++;
     }
 
+    // Frames were drawn straight into video memory: redraw a clean shell screen
+    if (part_index > 0) cmd_clear();
     puts("Bad Apple ended.\n", HEADER_COLOR);
 }
 

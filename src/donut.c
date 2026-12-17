@@ -126,8 +126,8 @@ int main() {
     R(5, 7, cA, sA);
     R(5, 8, cB, sB);
     
-    // Busy wait delay (Pengatur Kecepatan)
-    for (volatile int i = 0; i < 1500000; i++);
+    // Syscall 22: sleep ~30 ms per frame (stabil di CPU mana pun, tidak busy-wait)
+    syscall(22, 30, 0, 0);
   }
   
   // Bersihkan layar sebelum kembali ke shell

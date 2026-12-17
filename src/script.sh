@@ -12,5 +12,5 @@ rm renamed.txt
 cd ..
 ls
 cd ..
-rm folderA
+rm -r folderA
 ls
