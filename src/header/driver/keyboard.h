@@ -52,6 +52,8 @@ struct KeyboardDriverState {
     bool keyboard_input_on;
     bool capslock_on;
     bool extended_scancode; // previous byte was the 0xE0 prefix
+    bool intercept_ctrl_c;  // a foreground program runs: Ctrl+C is a signal, not a key
+    bool ctrl_c_pending;    // Ctrl+C pressed while intercepted, not yet delivered
     char buffer[KEYBOARD_BUFFER_SIZE];
     uint16_t read_index;
     uint16_t write_index;
@@ -68,6 +70,18 @@ void keyboard_state_deactivate(void);
 
 // Mengambil satu karakter dari buffer dan menghapusnya
 void get_keyboard_buffer(char *buf);
+
+// true jika buffer berisi minimal satu karakter
+bool keyboard_has_input(void);
+
+/**
+ * Jika aktif, Ctrl+C tidak dimasukkan ke buffer tetapi dicatat sebagai sinyal
+ * yang diambil kernel dengan keyboard_take_ctrl_c().
+ */
+void keyboard_set_ctrl_c_intercept(bool enable);
+
+// true (sekali) jika ada Ctrl+C yang di-intercept dan belum diproses
+bool keyboard_take_ctrl_c(void);
 
 /* -- Keyboard Interrupt Service Routine -- */
 

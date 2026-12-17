@@ -6,6 +6,7 @@
 #include "header/kernel-entrypoint.h"
 #include "header/scheduler/scheduler.h"
 #include "header/driver/serial.h"
+#include "header/driver/keyboard.h"
 
 #define PROCESS_ARG_COUNT_MAX  16
 #define PROCESS_ARG_LENGTH_MAX 64
@@ -157,10 +158,12 @@ int32_t process_create_user_process(struct ProcessCreateRequest request) {
 
     paging_use_page_directory(caller_pd_phys);
 
-    // 6. Setup PCB
+    // 6. Setup PCB. The process that called exec becomes the parent
+    struct ProcessControlBlock *creator = process_get_current_running_pcb();
     struct ProcessControlBlock *pcb = &_process_list[slot];
     memset(pcb, 0, sizeof(struct ProcessControlBlock));
     pcb->metadata.pid = slot + 1;
+    pcb->metadata.parent_pid = creator != NULL ? creator->metadata.pid : 0;
     uint32_t name_copy_len = exec_name_len < PROCESS_NAME_LENGTH_MAX - 1 ? exec_name_len : PROCESS_NAME_LENGTH_MAX - 1;
     memcpy(pcb->metadata.name, exec_name, name_copy_len);
     pcb->metadata.state = PROCESS_STATE_READY;
@@ -184,7 +187,8 @@ int32_t process_create_user_process(struct ProcessCreateRequest request) {
     kstack--; *kstack = 0;                         // [ESP+0] Dummy Return Address
     pcb->context.esp = (uint32_t) kstack;
 
-    klog("process created: pid %u '%s' (argc %u)", pcb->metadata.pid, pcb->metadata.name, k_argc);
+    klog("process created: pid %u '%s' (argc %u, parent %u)", pcb->metadata.pid, pcb->metadata.name,
+         k_argc, pcb->metadata.parent_pid);
     return pcb->metadata.pid;
 
 fail_free_stack_frame:
@@ -197,11 +201,34 @@ fail_free_page_directory:
     return -1;
 }
 
-bool process_destroy(uint32_t pid) {
-    if (pid == 0 || pid > PROCESS_COUNT_MAX) return false;
-    struct ProcessControlBlock *pcb = &_process_list[pid-1];
-    if (pcb->metadata.pid == 0 || pcb->metadata.state == PROCESS_STATE_TERMINATED) return false;
+/* ============================ FOREGROUND PROCESS ============================ */
 
+// Process that receives Ctrl+C (0 = none: the key goes to whoever reads the keyboard)
+static uint32_t foreground_pid = 0;
+
+void process_set_foreground(uint32_t pid) {
+    foreground_pid = pid;
+    keyboard_set_ctrl_c_intercept(pid != 0);
+}
+
+uint32_t process_get_foreground(void) {
+    return foreground_pid;
+}
+
+/* =============================== TERMINATION =============================== */
+
+bool process_is_alive(struct ProcessControlBlock *pcb) {
+    return pcb != NULL && pcb->metadata.pid != 0 &&
+           (pcb->metadata.state == PROCESS_STATE_READY ||
+            pcb->metadata.state == PROCESS_STATE_RUNNING ||
+            pcb->metadata.state == PROCESS_STATE_BLOCKED);
+}
+
+void process_reap(struct ProcessControlBlock *pcb) {
+    pcb->metadata.state = PROCESS_STATE_TERMINATED; // slot can be reused
+}
+
+static void free_address_space(struct ProcessControlBlock *pcb) {
     struct PageDirectory *pd_phys = pcb->context.page_directory_phys_addr;
     struct PageDirectory *pd_virt = PAGING_KERNEL_PHYS_TO_VIRT(pd_phys);
 
@@ -209,15 +236,45 @@ bool process_destroy(uint32_t pid) {
     if (paging_get_current_page_directory_addr() == pd_phys) {
         paging_use_page_directory(PAGING_KERNEL_VIRT_TO_PHYS(&_paging_kernel_page_directory));
     }
-
     for (uint32_t i = 0; i < pcb->memory.page_frame_used_count; i++) {
         paging_free_user_page_frame(pd_virt, pcb->memory.virtual_addr_used[i]);
     }
     paging_free_page_directory(pd_virt);
-
-    pcb->metadata.state = PROCESS_STATE_TERMINATED;
     pcb->memory.page_frame_used_count = 0;
-    klog("process terminated: pid %u '%s'", pid, pcb->metadata.name);
+}
+
+bool process_exit(uint32_t pid, int32_t exit_code) {
+    struct ProcessControlBlock *pcb = process_get(pid);
+    if (!process_is_alive(pcb)) return false;
+
+    free_address_space(pcb);
+    pcb->metadata.exit_code = exit_code;
+    pcb->metadata.block_reason = PROCESS_BLOCK_NONE;
+    if (foreground_pid == pid) process_set_foreground(0);
+
+    // Children: zombies nobody will wait for are released, live ones become orphans
+    for (int i = 0; i < PROCESS_COUNT_MAX; i++) {
+        struct ProcessControlBlock *child = &_process_list[i];
+        if (child->metadata.pid == 0 || child->metadata.parent_pid != pid) continue;
+        if (child->metadata.state == PROCESS_STATE_ZOMBIE) process_reap(child);
+        child->metadata.parent_pid = 0;
+    }
+
+    // Keep the exit code for a living parent, wake it up if it is waiting for us
+    struct ProcessControlBlock *parent = process_get(pcb->metadata.parent_pid);
+    if (process_is_alive(parent)) {
+        pcb->metadata.state = PROCESS_STATE_ZOMBIE;
+        if (parent->metadata.state == PROCESS_STATE_BLOCKED &&
+            parent->metadata.block_reason == PROCESS_BLOCK_WAIT_CHILD &&
+            (parent->metadata.block_wait_pid == 0 || parent->metadata.block_wait_pid == pid)) {
+            parent->metadata.block_reason = PROCESS_BLOCK_NONE;
+            parent->metadata.state = PROCESS_STATE_READY;
+        }
+    } else {
+        process_reap(pcb);
+    }
+
+    klog("process exited: pid %u '%s' code %d", pid, pcb->metadata.name, exit_code);
     return true;
 }
 

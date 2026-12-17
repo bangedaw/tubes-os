@@ -17,12 +17,6 @@ extern void power_off(void);
 extern void kernel_clear_screen(void);
 extern void kernel_move_cursor(int32_t delta);
 
-struct ProcessInfo {
-    uint32_t pid;
-    char name[PROCESS_NAME_LENGTH_MAX];
-    uint32_t state;
-};
-
 /**
  * Variabel global untuk TSS.
  *
@@ -124,7 +118,7 @@ static bool interrupted_user_mode(struct InterruptFrame *frame) {
  * Terminate the process that is currently running and switch to the next one.
  * Never returns to the terminated process.
  */
-static void kill_current_process(const char *reason) {
+static void kill_current_process(const char *reason, int32_t exit_code) {
     struct ProcessControlBlock *pcb = process_get_current_running_pcb();
     if (pcb != NULL) {
         if (reason != NULL) {
@@ -137,9 +131,31 @@ static void kill_current_process(const char *reason) {
             kprint(reason, 0x0C);
             kprint("\n", 0x0C);
         }
-        process_destroy(pcb->metadata.pid);
+        process_exit(pcb->metadata.pid, exit_code);
     }
     scheduler_switch_to_next_process();
+}
+
+/**
+ * Ctrl+C while a foreground program runs: terminate it with exit code 130.
+ * Called from the keyboard IRQ.
+ */
+static void deliver_ctrl_c(struct InterruptFrame *frame) {
+    uint32_t pid = process_get_foreground();
+    struct ProcessControlBlock *target = process_get(pid);
+    process_set_foreground(0);
+    if (!process_is_alive(target)) return;
+
+    klog("Ctrl+C: interrupting pid %u '%s'", pid, target->metadata.name);
+    bool target_is_executing = target == scheduler_get_current_pcb() &&
+                               target->metadata.state == PROCESS_STATE_RUNNING &&
+                               interrupted_user_mode(frame);
+    process_exit(pid, PROCESS_EXIT_INTERRUPTED);
+    if (target_is_executing) {
+        // We are on the dying process' kernel stack: never return to it
+        scheduler_switch_to_next_process();
+    }
+    // Otherwise it was READY or BLOCKED: as a zombie it is simply never scheduled again
 }
 
 static void kernel_panic(struct InterruptFrame *frame) {
@@ -167,7 +183,7 @@ static void kernel_panic(struct InterruptFrame *frame) {
 static void handle_cpu_exception(struct InterruptFrame *frame) {
     if (interrupted_user_mode(frame)) {
         // A bug in a user program must not take the whole OS down
-        kill_current_process(exception_names[frame->int_number]);
+        kill_current_process(exception_names[frame->int_number], PROCESS_EXIT_CRASHED);
     }
     kernel_panic(frame);
 }
@@ -194,6 +210,7 @@ void main_interrupt_handler(struct InterruptFrame frame) {
         case PIC1_OFFSET + IRQ_KEYBOARD: // Vektor 0x21
             keyboard_isr();
             pic_ack(IRQ_KEYBOARD); // ACK untuk Hardware IRQ
+            if (keyboard_take_ctrl_c()) deliver_ctrl_c(&frame);
             break;
 
         // Default handler untuk IRQ lain
@@ -268,7 +285,7 @@ static bool user_exec_request_valid(struct ProcessCreateRequest *req) {
 }
 
 // Kill the caller when it passes a bad pointer (the equivalent of a segfault)
-#define REQUIRE_USER(cond) do { if (!(cond)) { kill_current_process("invalid pointer passed to syscall"); return; } } while (0)
+#define REQUIRE_USER(cond) do { if (!(cond)) { kill_current_process("invalid pointer passed to syscall", PROCESS_EXIT_CRASHED); return; } } while (0)
 
 /* ================================= SYSCALLS ================================== */
 
@@ -310,6 +327,12 @@ static void sys_delete(struct CPURegister *regs) {
 
 static void sys_getchar(struct CPURegister *regs) {
     REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(char)));
+    if (ARG_ECX & GETCHAR_BLOCKING) {
+        // Sleep (no CPU used) until the keyboard IRQ has put a character in the buffer
+        while (!keyboard_has_input()) {
+            scheduler_block_current(PROCESS_BLOCK_KEYBOARD);
+        }
+    }
     get_keyboard_buffer((char*) ARG_EBX);
 }
 
@@ -339,8 +362,8 @@ static void sys_clear_screen(struct CPURegister *regs) {
 }
 
 static void sys_exit(struct CPURegister *regs) {
-    (void) regs;
-    kill_current_process(NULL);
+    // crt0 passes the return value of main() in ebx
+    kill_current_process(NULL, (int32_t) (ARG_EBX & 0xFF));
 }
 
 static void sys_exec(struct CPURegister *regs) {
@@ -360,6 +383,7 @@ static void sys_ps(struct CPURegister *regs) {
         if (_process_list[i].metadata.state != PROCESS_STATE_TERMINATED &&
             _process_list[i].metadata.pid != 0) {
             user_buffer[count].pid = _process_list[i].metadata.pid;
+            user_buffer[count].parent_pid = _process_list[i].metadata.parent_pid;
             memcpy(user_buffer[count].name, _process_list[i].metadata.name, PROCESS_NAME_LENGTH_MAX);
             user_buffer[count].state = _process_list[i].metadata.state;
             count++;
@@ -375,11 +399,11 @@ static void sys_kill(struct CPURegister *regs) {
     if (self != NULL && self->metadata.pid == ARG_EBX) {
         // Killing yourself == exit. Do not touch the result pointer: the
         // address space it points to is about to be freed.
-        kill_current_process(NULL);
+        kill_current_process(NULL, PROCESS_EXIT_KILLED);
         return;
     }
     REQUIRE_USER(user_buffer_valid(ARG_ECX, sizeof(bool)));
-    *((bool*) ARG_ECX) = process_destroy(ARG_EBX);
+    *((bool*) ARG_ECX) = process_exit(ARG_EBX, PROCESS_EXIT_KILLED);
 }
 
 static void sys_get_time(struct CPURegister *regs) {
@@ -395,13 +419,47 @@ static void sys_puts_at(struct CPURegister *regs) {
     framebuffer_puts_at((uint8_t) ARG_ECX, (uint8_t) ARG_EDX, (const char*) ARG_EBX, 0xF, 0);
 }
 
+/**
+ * wait(pid, result, flags): collect the exit code of a child (pid 0 = any child).
+ * Blocks (no CPU used) until a matching child exits, unless WAIT_NOHANG.
+ */
 static void sys_wait(struct CPURegister *regs) {
-    while (true) {
-        struct ProcessControlBlock *pcb = process_get(ARG_EBX);
-        if (pcb == NULL || pcb->metadata.state == PROCESS_STATE_TERMINATED) {
-            break;
+    uint32_t wanted_pid = ARG_EBX;
+    struct WaitResult *result = (struct WaitResult*) ARG_ECX;
+    uint32_t flags = ARG_EDX;
+    REQUIRE_USER(ARG_ECX == 0 || user_buffer_valid(ARG_ECX, sizeof(struct WaitResult)));
+
+    struct ProcessControlBlock *self = process_get_current_running_pcb();
+    int32_t reaped_pid = -1;
+    int32_t exit_code = 0;
+
+    while (self != NULL) {
+        bool has_matching_child = false;
+        for (int i = 0; i < PROCESS_COUNT_MAX; i++) {
+            struct ProcessControlBlock *child = &_process_list[i];
+            if (child->metadata.pid == 0 || child->metadata.parent_pid != self->metadata.pid) continue;
+            if (wanted_pid != 0 && child->metadata.pid != wanted_pid) continue;
+            if (child->metadata.state == PROCESS_STATE_ZOMBIE) {
+                reaped_pid = child->metadata.pid;
+                exit_code = child->metadata.exit_code;
+                process_reap(child);
+                goto done;
+            }
+            if (process_is_alive(child)) has_matching_child = true;
         }
-        scheduler_switch_to_next_process();
+
+        if (!has_matching_child) { reaped_pid = -1; break; } // nothing to wait for
+        if (flags & WAIT_NOHANG) { reaped_pid = 0; break; }
+
+        // Sleep until process_exit() of a matching child wakes us up
+        self->metadata.block_wait_pid = wanted_pid;
+        scheduler_block_current(PROCESS_BLOCK_WAIT_CHILD);
+    }
+
+done:
+    if (result != NULL) {
+        result->pid = reaped_pid;
+        result->exit_code = exit_code;
     }
 }
 
@@ -447,6 +505,19 @@ static void sys_cursor_move(struct CPURegister *regs) {
     kernel_move_cursor((int32_t) ARG_EBX);
 }
 
+static void sys_getpid(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(uint32_t)));
+    struct ProcessControlBlock *self = process_get_current_running_pcb();
+    *((uint32_t*) ARG_EBX) = self != NULL ? self->metadata.pid : 0;
+}
+
+static void sys_set_foreground(struct CPURegister *regs) {
+    uint32_t pid = ARG_EBX;
+    if (pid == 0 || process_is_alive(process_get(pid))) {
+        process_set_foreground(pid);
+    }
+}
+
 static const SyscallHandler syscall_table[SYSCALL_COUNT] = {
     [SYSCALL_READ]              = sys_read,
     [SYSCALL_READ_DIRECTORY]    = sys_read_directory,
@@ -473,6 +544,8 @@ static const SyscallHandler syscall_table[SYSCALL_COUNT] = {
     [SYSCALL_SLEEP_MS]          = sys_sleep_ms,
     [SYSCALL_RENAME]            = sys_rename,
     [SYSCALL_CURSOR_MOVE]       = sys_cursor_move,
+    [SYSCALL_GETPID]            = sys_getpid,
+    [SYSCALL_SET_FOREGROUND]    = sys_set_foreground,
 };
 
 void syscall_handler(struct InterruptFrame frame) {
