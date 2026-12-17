@@ -172,7 +172,9 @@ int32_t process_create_user_process(struct ProcessCreateRequest request) {
     pcb->context.cs = GDT_KERNEL_CODE_SEGMENT_SELECTOR;
     pcb->context.ss0 = GDT_KERNEL_DATA_SEGMENT_SELECTOR;
     pcb->context.page_directory_phys_addr = new_pd_phys;
-    pcb->context.eflags = CPU_EFLAGS_BASE_FLAG | CPU_EFLAGS_FLAG_INTERRUPT_ENABLE;
+    // Interrupts stay OFF in the kernel part of the first switch: kernel_execute_user_program
+    // turns them on for ring 3 through the iret frame (IF set in the pushed EFLAGS)
+    pcb->context.eflags = CPU_EFLAGS_BASE_FLAG;
     // First context switch "returns" into kernel_execute_user_program, which irets to ring 3
     pcb->context.eip = (uint32_t) kernel_execute_user_program;
 
