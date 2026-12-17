@@ -20,6 +20,16 @@ def check(name, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + name, flush=True)
     if not cond:
         print("----- detail -----\n" + str(detail) + "\n------------------", flush=True)
+        try:
+            tail = [l for l in h.serial().splitlines() if l.strip()][-40:]
+            print("----- serial log (last 40 lines) -----\n" + "\n".join(tail) + "\n------------------", flush=True)
+        except Exception as e:  # QEMU may already be gone
+            print(f"(serial log unavailable: {e})", flush=True)
+
+
+def scr():
+    """Screen text without the background clock (HH:MM:SS in the bottom right corner)."""
+    return re.sub(r"\s+\d\d:\d\d:\d\d$", "", h.screen(), flags=re.M)
 
 
 def listing(out):
@@ -42,7 +52,7 @@ h.run("mkdir a/b")
 h.run("cd a/b")
 check("cd nested relative path updates prompt", "user@tapOS:/a/b$" in h.screen(), h.screen())
 h.run("cd ../..")
-check("cd ../.. back to root", h.screen().rstrip().endswith("user@tapOS:/$"), h.screen())
+check("cd ../.. back to root", scr().rstrip().endswith("user@tapOS:/$"), h.screen())
 h.run("cd /folder1")
 out = h.run("cat tpazolite")
 check("cd absolute path + cat", "HELLO FROM KERNEL" in out and "user@tapOS:/folder1$" in h.screen(), out)
@@ -106,7 +116,7 @@ out = h.run("kill abc")
 check("kill input validation", "Usage: kill" in out, out)
 h.run("clock")
 out = h.run("ps")
-m = re.search(r"^(\d+)\s+\|\s+\w+\s+\|\s+clock", out, re.M)
+m = re.search(r"^(\d+)\s+\|\s+\S+\s+\|\s+\w+\s+\|\s+clock", out, re.M)
 check("clock runs in the background (ps)", m, out)
 t1 = h.screen_row(24)[71:79]
 time.sleep(2.5)
@@ -140,31 +150,77 @@ if "crash" in listing(h.run("ls")):
 else:
     check("crash test program present on the test disk", False, "insert tests/programs/crash first")
 
+# ---------------------------------------------------------------- process model
+h.run("hello")
+check("exit code 0 in $?", h.run("echo $?").strip().endswith("0"))
+h.run("crash e")
+out = h.run("echo $?")
+check("exit code 42 in $?", out.strip().endswith("42"), out)
+h.run("nosuchprog")
+check("command not found sets $? = 127", h.run("echo $?").strip().endswith("127"))
+
+h.type("crash l\n")  # busy loop
+time.sleep(2)
+h.key("ctrl-c")
+h.wait_for("^C", 10)
+time.sleep(0.5)
+check("Ctrl+C stops a busy-looping program", scr().rstrip().endswith("user@tapOS:/$"), h.screen()[-300:])
+check("Ctrl+C exit code 130", h.run("echo $?").strip().endswith("130"))
+
+h.type("crash k\n")  # sleeping in a blocking getchar
+time.sleep(1.5)
+h.key("ctrl-c")
+time.sleep(1.5)
+check("Ctrl+C stops a program sleeping in getchar", h.run("echo $?").strip().endswith("130"))
+h.type("crash k\n")
+time.sleep(1.5)
+h.type("A")
+time.sleep(1)
+check("blocking getchar wakes up on a key press (exit code = 'A')", h.run("echo $?").strip().endswith("65"))
+
+out = h.run("hello &")
+check("background job started with &", re.search(r"\[\d+\] hello running in background", out), out)
+time.sleep(1)
+out = h.run("jobs")
+check("finished background job reported as Done, then no jobs", re.search(r"\[\d+\] Done\s+hello", out) and "No background jobs." in out, out)
+for _ in range(20):  # 20 > 16 process slots: zombies must be reaped or exec would fail
+    h.run("hello &")
+check("20 background jobs reaped (no zombie slot leak)", "Hello, World!" in h.run("hello"))
+
+h.run("clock")
+out = h.run("ps")
+m2 = re.search(r"^(\d+)\s+\|\s+1\s+\|\s+SLEEPING\s+\|\s+clock", out, re.M)
+check("ps shows PPID and the sleeping clock", m2 and re.search(r"^1\s+\|\s+-\s+\|\s+RUNNING\s+\|\s+shell", out, re.M), out)
+if m2:
+    # reported by the reaping before the next prompt (like bash), so right after kill
+    out = h.run(f"kill {m2.group(1)}") + h.run("jobs")
+    check("killed background job reported as Killed", re.search(r"\[\d+\] Killed\s+clock", out) and "No background jobs." in out, out)
+
 # ---------------------------------------------------------------- line editing & keys
 h.run("clear")
 h.run("ls")
 h.key("up"); time.sleep(0.5)
-check("history: Up recalls the last command", h.screen().rstrip().endswith("user@tapOS:/$ ls"), h.screen()[-200:])
+check("history: Up recalls the last command", scr().rstrip().endswith("user@tapOS:/$ ls"), h.screen()[-200:])
 h.key("up"); time.sleep(0.4); h.key("down"); time.sleep(0.4)
-check("history: Down returns to the most recent", h.screen().rstrip().endswith("user@tapOS:/$ ls"))
+check("history: Down returns to the most recent", scr().rstrip().endswith("user@tapOS:/$ ls"))
 h.key("down"); time.sleep(0.4)
-check("history: Down past the newest gives an empty line", h.screen().rstrip().endswith("user@tapOS:/$"))
+check("history: Down past the newest gives an empty line", scr().rstrip().endswith("user@tapOS:/$"))
 h.type("cat ntro.txt")
 for _ in range(8):
     h.key("left")
 h.type("i"); time.sleep(0.3)
-check("left arrow + insert in the middle of the line", h.screen().rstrip().endswith("$ cat intro.txt"), h.screen()[-200:])
+check("left arrow + insert in the middle of the line", scr().rstrip().endswith("$ cat intro.txt"), h.screen()[-200:])
 for _ in range(3):
     h.key("right")
 h.key("backspace"); h.type("x"); time.sleep(0.3)
-check("right arrow + backspace in the middle", h.screen().rstrip().endswith("$ cat intxo.txt"), h.screen()[-200:])
+check("right arrow + backspace in the middle", scr().rstrip().endswith("$ cat intxo.txt"), h.screen()[-200:])
 h.key("ctrl-c"); time.sleep(0.5)
-check("Ctrl+C cancels the line", "^C" in h.screen() and h.screen().rstrip().endswith("$"), h.screen()[-200:])
+check("Ctrl+C cancels the line", "^C" in h.screen() and scr().rstrip().endswith("$"), h.screen()[-200:])
 h.key("caps_lock"); h.type("ab"); h.key("caps_lock"); h.type("c"); time.sleep(0.3)
-check("Caps Lock", h.screen().rstrip().endswith("$ ABc"), h.screen()[-200:])
+check("Caps Lock", scr().rstrip().endswith("$ ABc"), h.screen()[-200:])
 h.key("ctrl-c"); time.sleep(0.3)
 h.type("mu\t"); time.sleep(0.4)
-check("tab autocomplete 'music'", h.screen().rstrip().endswith("$ music"), h.screen()[-200:])
+check("tab autocomplete 'music'", scr().rstrip().endswith("$ music"), h.screen()[-200:])
 h.key("ctrl-c"); time.sleep(0.3)
 
 out = h.run("sh script.sh")
@@ -198,6 +254,11 @@ time.sleep(4)
 check("donut renders", any(c in h.screen() for c in "$@#*"), h.screen())
 h.key("q")
 h.wait_for("Welcome back", 10)
+h.type("donut\n")
+time.sleep(3)
+h.key("ctrl-c")
+s = h.wait_for("Welcome back", 10)
+check("Ctrl+C stops donut (foreground program)", "user@tapOS:/$" in s, s)
 mk = h.mark()
 h.type("game\n"); time.sleep(1.5); h.type("q\n"); time.sleep(1.5)
 out = h.since(mk)
