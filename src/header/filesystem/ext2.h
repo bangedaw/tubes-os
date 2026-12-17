@@ -9,14 +9,25 @@
 
 /* -- IF2130 File System constants -- */
 #define BOOT_SECTOR 0 // legacy from FAT32 filesystem IF2130 OS
-#define DISK_SPACE 16777216u // 4MB disk space (because our disk or storage.bin is 4MB)
+#define DISK_SPACE 16777216u // 16MB disk space (storage.bin is 16MB)
 #define EXT2_SUPER_MAGIC 0xEF53 // this indicating that the filesystem used by OS is ext2
 #define INODE_SIZE sizeof(struct EXT2Inode) // size of inode
-#define INODES_PER_TABLE (BLOCK_SIZE / INODE_SIZE) // number of inode per block (512 / )
-#define GROUPS_COUNT (BLOCK_SIZE / sizeof(struct EXT2BlockGroupDescriptor)) / 2u // number of groups in the filesystem
-#define BLOCKS_PER_GROUP (DISK_SPACE / BLOCK_SIZE / GROUPS_COUNT) // number of blocks per group
-#define INODES_TABLE_BLOCK_COUNT 16u 
+#define INODES_PER_TABLE (BLOCK_SIZE / INODE_SIZE) // number of inode per block (512 / 70 = 7)
+#define TOTAL_DISK_BLOCKS (DISK_SPACE / BLOCK_SIZE) // 32768 blocks of 512 bytes
+// One block bitmap (one block = BLOCK_SIZE * 8 bits) describes exactly one group
+#define BLOCKS_PER_GROUP (BLOCK_SIZE * 8u)
+#define GROUPS_COUNT (TOTAL_DISK_BLOCKS / BLOCKS_PER_GROUP) // 8 groups
+#define INODES_TABLE_BLOCK_COUNT 16u
 #define INODES_PER_GROUP (INODES_PER_TABLE * INODES_TABLE_BLOCK_COUNT) // number of inodes per group
+
+/* Block pointer layout of an inode: 12 direct, 1 singly indirect, 1 doubly indirect */
+#define EXT2_DIRECT_BLOCKS        12u
+#define EXT2_PTRS_PER_BLOCK       (BLOCK_SIZE / sizeof(uint32_t)) // 128
+#define EXT2_SINGLY_INDIRECT_IDX  12
+#define EXT2_DOUBLY_INDIRECT_IDX  13
+// Max file size: (12 + 128 + 128*128) * 512 B ~= 8 MiB
+#define EXT2_MAX_FILE_BLOCKS \
+    (EXT2_DIRECT_BLOCKS + EXT2_PTRS_PER_BLOCK + EXT2_PTRS_PER_BLOCK * EXT2_PTRS_PER_BLOCK)
 
 
 
@@ -138,7 +149,7 @@ struct EXT2BlockGroupDescriptor
     /**
      * 12 bytes of reserved space for future revisions.
      */
-    uint32_t bg_reserved[12]; // 12 bytes of reserved space for future revisions. 
+    uint8_t bg_reserved[12]; // 12 bytes of reserved space for future revisions (descriptor = 32 bytes)
 }__attribute__((packed));
 
 /**
@@ -278,8 +289,9 @@ uint32_t inode_to_local(uint32_t inode);
  * @param node pointer of inode
  * @param inode inode that already allocated
  * @param parent_inode inode of parent directory (if root directory, the parent is itself)
+ * @return false if there is no free block left for the directory table
  */
-void init_directory_table(struct EXT2Inode *node, uint32_t inode, uint32_t parent_inode);
+bool init_directory_table(struct EXT2Inode *node, uint32_t inode, uint32_t parent_inode);
 /**
  * @brief check whether filesystem signature is missing or not in boot sector
  *
@@ -309,7 +321,6 @@ bool is_directory_empty(uint32_t inode);
 /* =========================== DIRECTORY HELPERS ==============================*/
 
 uint32_t find_entry_in_dir(uint32_t parent_inode_number, const char *name, uint8_t name_len);
-void init_directory_table(struct EXT2Inode *node, uint32_t inode, uint32_t parent_inode);
 int8_t add_entry_to_dir(uint32_t parent_inode_number, uint32_t child_inode_number, const char *name, uint8_t name_len, uint8_t file_type);
 int8_t remove_entry_from_dir(uint32_t parent_inode_number, const char *name, uint8_t name_len);
 
@@ -329,6 +340,13 @@ int8_t read_directory(struct EXT2DriverRequest *prequest);
  * @return Error code: 0 success - 1 not a file - 2 not enough buffer - 3 not found - 4 parent folder invalid - -1 unknown
  */
 int8_t read(struct EXT2DriverRequest request);
+
+/**
+ * @brief Same as read(), but on success (return 0) request->buffer_size is
+ * updated to the number of bytes actually read (the file size).
+ * Useful for copying binary files whose content may contain '\0'.
+ */
+int8_t read_file_sized(struct EXT2DriverRequest *request);
 
 /**
  * @brief EXT2 write, write a file or a folder to file system
@@ -355,42 +373,31 @@ int8_t delete(struct EXT2DriverRequest request);
 uint32_t allocate_node(void); 
 
 /**
- * @brief deallocate node from the disk, will also deallocate its used blocks
- * also all of the blocks of indirect blocks if necessary
+ * @brief free an inode number in the inode bitmap (does not touch its data blocks,
+ * use deallocate_node_blocks() for that)
  * @param inode that needs to be deallocated
  */
 void deallocate_node(uint32_t inode);
 
 /**
- * @brief deallocate node blocks
- * @param locations node->block
- * @param blocks number of blocks
- */
-void deallocate_blocks(void *loc, uint32_t blocks);
-
-/**
- * @brief deallocate block from the disk
- * @param locations block locations
- * @param blocks number of blocks
- * @param bitmap block bitmap
- * @param depth depth of the block
- * @param last_bgd last bgd that is used
- * @param bgd_loaded whether bgd is loaded or not
- * @return new last bgd
- */
-uint32_t deallocate_block(uint32_t *locations, uint32_t blocks, struct BlockBuffer *bitmap, uint32_t depth, uint32_t *last_bgd, bool bgd_loaded);
-
-/**
- * @brief write node->block in the given node, will allocate
- * at least node->blocks number of blocks, if first 12 item of node-> block
- * is not enough, will use indirect blocks
- * @param ptr the buffer that needs to be written
+ * @brief free every data block of a node, including the singly / doubly
+ * indirect pointer blocks. node->i_block and node->i_blocks are reset to 0.
  * @param node pointer of the node
- * @param preffered_bgd it is located at the node inode bgd
- * 
- * @attention only implement until doubly indirect block, if you want to implement triply indirect block please increase the storage size to at least 256MB
  */
-void allocate_node_blocks(void *ptr, struct EXT2Inode *node, uint32_t prefered_bgd);
+void deallocate_node_blocks(struct EXT2Inode *node);
+
+/**
+ * @brief write node->i_size bytes from ptr into newly allocated blocks of node.
+ * Uses the 12 direct blocks first, then the singly indirect block, then the
+ * doubly indirect block. If ptr is NULL the blocks are zero filled.
+ * @param ptr the buffer that needs to be written
+ * @param node pointer of the node, node->i_size must already be set
+ * @param prefered_bgd group to search first (usually the group of the inode)
+ * @return false if the file is too large or the disk is full (nothing is leaked)
+ *
+ * @attention triply indirect block is not implemented, max file size is EXT2_MAX_FILE_BLOCKS blocks
+ */
+bool allocate_node_blocks(void *ptr, struct EXT2Inode *node, uint32_t prefered_bgd);
 
 /**
  * @brief update the node to the disk
