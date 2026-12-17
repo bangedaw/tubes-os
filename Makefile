@@ -36,6 +36,7 @@ KERNEL_OBJS = $(OUTPUT_FOLDER)/kernel-entrypoint.o \
               $(OUTPUT_FOLDER)/context-switch.o \
 			  $(OUTPUT_FOLDER)/cmos.o \
 			  $(OUTPUT_FOLDER)/speaker.o \
+			  $(OUTPUT_FOLDER)/serial.o \
 
 
 # Target utama
@@ -44,6 +45,7 @@ all: build disk
 # Menjalankan QEMU dengan disk image
 run: build
 	qemu-system-i386 -s -S -d int,cpu_reset -no-reboot \
+		-serial file:$(OUTPUT_FOLDER)/serial.log \
 		-machine pcspk-audiodev=snd0 \
 		-audiodev pa,id=snd0,out.latency=20000 \
 		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
@@ -51,15 +53,17 @@ run: build
 
 run-persist: kernel iso
 	qemu-system-i386 -s -S -d int,cpu_reset -no-reboot \
+		-serial file:$(OUTPUT_FOLDER)/serial.log \
 		-machine pcspk-audiodev=snd0 \
 		-audiodev pa,id=snd0,out.latency=20000 \
 		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
 		-cdrom $(OUTPUT_FOLDER)/$(ISO_NAME).iso
 
-# Menjalankan QEMU tanpa debug (no gdb, no logging)
+# Menjalankan QEMU tanpa debug (no gdb). Log kernel & output console muncul di terminal (serial)
 run-nodbg: build
 	qemu-system-i386 \
 		-no-reboot \
+		-serial stdio \
 		-machine pcspk-audiodev=snd0 \
 		-audiodev pa,id=snd0,out.latency=20000 \
 		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
@@ -127,6 +131,9 @@ $(OUTPUT_FOLDER)/cmos.o: $(SOURCE_FOLDER)/driver/cmos.c
 	@$(CC) $(CFLAGS) $< -o $@
 
 $(OUTPUT_FOLDER)/speaker.o: $(SOURCE_FOLDER)/driver/speaker.c
+	@$(CC) $(CFLAGS) $< -o $@
+
+$(OUTPUT_FOLDER)/serial.o: $(SOURCE_FOLDER)/driver/serial.c
 	@$(CC) $(CFLAGS) $< -o $@
 
 # Melakukan linking kernel
@@ -248,3 +255,31 @@ insert-files: inserter user-shell clock hello donut game
   
 	@echo Inserting Game Tebak Angka...
 	@$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/game 1 $(OUTPUT_FOLDER)/$(DISK_NAME).bin
+
+# --- TESTS ---
+
+# Unit test filesystem driver di host (AddressSanitizer + UBSan)
+test-fs:
+	@mkdir -p $(OUTPUT_FOLDER)
+	@gcc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+		-Wno-builtin-declaration-mismatch -I$(SOURCE_FOLDER) \
+		tests/fs_test.c $(SOURCE_FOLDER)/ext2.c $(SOURCE_FOLDER)/stdlib/string.c \
+		-o $(OUTPUT_FOLDER)/fs_test
+	@$(OUTPUT_FOLDER)/fs_test
+
+# Program yang sengaja crash, hanya dimasukkan ke disk khusus test
+$(OUTPUT_FOLDER)/crash: tests/programs/crash.c $(SOURCE_FOLDER)/crt0.s $(SOURCE_FOLDER)/user-linker.ld
+	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o $(OUTPUT_FOLDER)/crt0-test.o
+	@$(CC) $(CFLAGS) -fno-pie tests/programs/crash.c -o $(OUTPUT_FOLDER)/crash.o
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
+		$(OUTPUT_FOLDER)/crt0-test.o $(OUTPUT_FOLDER)/crash.o -o $@
+
+# End-to-end: boot di QEMU headless, ketik perintah, cek output (butuh python3)
+test-e2e: build $(OUTPUT_FOLDER)/crash
+	@cp $(OUTPUT_FOLDER)/$(DISK_NAME).bin $(OUTPUT_FOLDER)/test-$(DISK_NAME).bin
+	@$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/crash 1 $(OUTPUT_FOLDER)/test-$(DISK_NAME).bin > /dev/null
+	@python3 tests/e2e.py $(OUTPUT_FOLDER)/$(ISO_NAME).iso $(OUTPUT_FOLDER)/test-$(DISK_NAME).bin
+
+test: test-fs test-e2e
+
+.PHONY: all run run-persist run-nodbg build clean kernel iso disk inserter user-shell clock hello donut game insert-files test test-fs test-e2e

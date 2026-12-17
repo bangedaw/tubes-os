@@ -5,6 +5,7 @@
 #include "header/driver/disk.h"
 #include "header/kernel-entrypoint.h"
 #include "header/scheduler/scheduler.h"
+#include "header/driver/serial.h"
 
 #define PROCESS_ARG_COUNT_MAX  16
 #define PROCESS_ARG_LENGTH_MAX 64
@@ -92,6 +93,7 @@ int32_t process_create_user_process(struct ProcessCreateRequest request) {
     uint8_t exec_name_len;
     if (!resolve_executable_path(k_exec_path, &parent_inode, &exec_name, &exec_name_len) ||
         find_entry_in_dir(parent_inode, exec_name, exec_name_len) == 0) {
+        klog("exec '%s': not found", k_exec_path);
         return -1;
     }
 
@@ -125,6 +127,7 @@ int32_t process_create_user_process(struct ProcessCreateRequest request) {
         .buffer_size  = PROCESS_USER_PROGRAM_MAX_SIZE
     };
     if (read(read_req) != 0) {
+        klog("exec '%s': not a regular file or larger than 1 MiB", k_exec_path);
         paging_use_page_directory(caller_pd_phys);
         goto fail_free_stack_frame;
     }
@@ -179,6 +182,7 @@ int32_t process_create_user_process(struct ProcessCreateRequest request) {
     kstack--; *kstack = 0;                         // [ESP+0] Dummy Return Address
     pcb->context.esp = (uint32_t) kstack;
 
+    klog("process created: pid %u '%s' (argc %u)", pcb->metadata.pid, pcb->metadata.name, k_argc);
     return pcb->metadata.pid;
 
 fail_free_stack_frame:
@@ -187,6 +191,7 @@ fail_free_code_frame:
     paging_free_user_page_frame(new_pd, code_addr);
 fail_free_page_directory:
     paging_free_page_directory(new_pd);
+    klog("exec '%s': failed", k_exec_path);
     return -1;
 }
 
@@ -210,6 +215,7 @@ bool process_destroy(uint32_t pid) {
 
     pcb->metadata.state = PROCESS_STATE_TERMINATED;
     pcb->memory.page_frame_used_count = 0;
+    klog("process terminated: pid %u '%s'", pid, pcb->metadata.name);
     return true;
 }
 

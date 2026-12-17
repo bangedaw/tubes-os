@@ -1,33 +1,22 @@
 #include <stdint.h>
-
-/* --- 1. WRAPPER SYSTEM CALL --- */
-
-// Fungsi untuk memanggil interrupt kernel
-void syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
-    __asm__ volatile(
-        "int $0x30"
-        : // Tidak ada output
-        : "a"(eax), "b"(ebx), "c"(ecx), "d"(edx)
-        : "memory"
-    );
-}
+#include "header/stdlib/syscall.h"
 
 // Syscall 4: Read Input (Non-blocking check)
 char get_key() {
     char c = 0;
-    syscall(4, (uint32_t)&c, 0, 0);
+    syscall(SYSCALL_GETCHAR, (uint32_t)&c, 0, 0);
     return c;
 }
 
 // Syscall 9: Clear Screen
 void clear_screen() {
-    syscall(9, 0, 0, 0);
+    syscall(SYSCALL_CLEAR_SCREEN, 0, 0, 0);
 }
 
 // Syscall 15: Put String At (Baris, Kolom)
 void puts_at(char* str, int row, int col) {
     // EAX=15, EBX=str, ECX=row, EDX=col
-    syscall(15, (uint32_t)str, row, col);
+    syscall(SYSCALL_PUTS_AT, (uint32_t)str, row, col);
 }
 
 // Implementasi manual memset (pengganti <string.h>)
@@ -127,7 +116,7 @@ int main() {
     R(5, 8, cB, sB);
     
     // Syscall 22: sleep ~30 ms per frame (stabil di CPU mana pun, tidak busy-wait)
-    syscall(22, 30, 0, 0);
+    syscall(SYSCALL_SLEEP_MS, 30, 0, 0);
   }
   
   // Bersihkan layar sebelum kembali ke shell

@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include "header/stdlib/syscall.h"
 #include "header/filesystem/ext2.h"
 #include "header/driver/disk.h"
 #include "header/stdlib/string.h"
@@ -53,7 +54,7 @@
 // Must really be BIG_BUFFER_SIZE: it used to be 8 KB while badapple read 256 KB into it,
 // silently overwriting the shell's other globals.
 uint8_t fs_buffer[BIG_BUFFER_SIZE];
-uint8_t dir_list_buf[BLOCK_SIZE * 4];
+uint8_t dir_list_buf[EXT2_DIR_MAX_SIZE];
 
 struct ProcessCreateRequest {
     const char* executable_path;
@@ -86,22 +87,16 @@ void cmd_export();
 /**
  * @brief Wrapper C untuk memanggil interrupt syscall 0x30
  */
-void syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
-    // Single asm statement with register constraints: the compiler cannot clobber
-    // the argument registers in between, and "memory" tells it the kernel may
-    // write through the pointers we pass (e.g. the return code variables).
-    __asm__ volatile("int $0x30" : : "a"(eax), "b"(ebx), "c"(ecx), "d"(edx) : "memory");
-}
 
 int32_t syscall_exec(struct ProcessCreateRequest* req) {
     int32_t ret = -1;
-    syscall(11, (uint32_t)req, (uint32_t)&ret, 0);
+    syscall(SYSCALL_EXEC, (uint32_t)req, (uint32_t)&ret, 0);
     return ret;
 }
 
 void syscall_kill(uint32_t pid) {
     bool ret;
-    syscall(13, pid, (uint32_t)&ret, 0);
+    syscall(SYSCALL_KILL, pid, (uint32_t)&ret, 0);
     
     if (ret) {
         puts("Process killed.\n", OUTPUT_COLOR);
@@ -111,22 +106,22 @@ void syscall_kill(uint32_t pid) {
 }
 
 void syscall_wait(uint32_t pid) {
-    syscall(16, pid, 0, 0);
+    syscall(SYSCALL_WAIT, pid, 0, 0);
 }
 
 void syscall_beep() {
-    syscall(17, 0, 0, 0);
+    syscall(SYSCALL_BEEP, 0, 0, 0);
 }
 void syscall_ps(struct ProcessInfo* buffer, uint32_t max_count) {
-    syscall(12, (uint32_t)buffer, max_count, 0);
+    syscall(SYSCALL_PS, (uint32_t)buffer, max_count, 0);
 }
 
 void syscall_clear() {
-    syscall(9, 0, 0, 0);
+    syscall(SYSCALL_CLEAR_SCREEN, 0, 0, 0);
 }
 
 void syscall_tone(uint32_t freq, uint32_t duration) {
-    syscall(20, freq, duration, 0);
+    syscall(SYSCALL_TONE, freq, duration, 0);
 }
 
 void init_path() {
@@ -188,46 +183,46 @@ void exec_program(char* prog_name, int p_argc, char* p_argv[]) {
 }
 
 void puts(const char* str, uint8_t color) {
-    syscall(6, (uint32_t)str, strlen(str), (uint32_t)color);
+    syscall(SYSCALL_PUTS, (uint32_t)str, strlen(str), (uint32_t)color);
 }
 
 char getchar() {
     char c = 0;
-    syscall(4, (uint32_t)&c, 0, 0);
+    syscall(SYSCALL_GETCHAR, (uint32_t)&c, 0, 0);
     return c;
 }
 
 void activate_keyboard() {
-    syscall(7, 0, 0, 0);
+    syscall(SYSCALL_KEYBOARD_ACTIVATE, 0, 0, 0);
 }
 
 int8_t read_file(struct EXT2DriverRequest* req) {
     int8_t retcode = -1;
-    syscall(0, (uint32_t)req, (uint32_t)&retcode, 0);
+    syscall(SYSCALL_READ, (uint32_t)req, (uint32_t)&retcode, 0);
     return retcode;
 }
 
 int8_t read_directory(struct EXT2DriverRequest* req) {
     int8_t retcode = -1;
-    syscall(1, (uint32_t)req, (uint32_t)&retcode, 0);
+    syscall(SYSCALL_READ_DIRECTORY, (uint32_t)req, (uint32_t)&retcode, 0);
     return retcode;
 }
 
 int8_t write_file(struct EXT2DriverRequest* req) {
     int8_t retcode = -1;
-    syscall(2, (uint32_t)req, (uint32_t)&retcode, 0);
+    syscall(SYSCALL_WRITE, (uint32_t)req, (uint32_t)&retcode, 0);
     return retcode;
 }
 
 int8_t delete_file(struct EXT2DriverRequest* req) {
     int8_t retcode = -1;
-    syscall(3, (uint32_t)req, (uint32_t)&retcode, 0);
+    syscall(SYSCALL_DELETE, (uint32_t)req, (uint32_t)&retcode, 0);
     return retcode;
 }
 
 uint32_t find_inode(struct EXT2DriverRequest* req) {
     uint32_t inode_num = 0;
-    syscall(8, (uint32_t)req, (uint32_t)&inode_num, 0);
+    syscall(SYSCALL_FIND_ENTRY, (uint32_t)req, (uint32_t)&inode_num, 0);
     return inode_num;
 }
 
@@ -338,7 +333,7 @@ void load_persistent_path() {
 }
 
 // Deklarasi fungsi command
-void cmd_ls();
+void cmd_ls(char *path);
 void cmd_cat(char* filename);
 void cmd_cd(char* dirname);
 void cmd_mkdir(char* dirname);
@@ -364,6 +359,10 @@ bool inode_is_within(uint32_t inode, uint32_t ancestor);
 int8_t remove_entry(uint32_t parent, char *name, bool recursive);
 void syscall_sleep(uint32_t ms);
 bool user_wants_quit();
+int read_dir_table(uint32_t dir_inode, uint8_t *buf);
+struct EXT2DirectoryEntry* next_dir_entry(uint8_t *table, int size, int *offset, char *name_out);
+bool is_dot_or_dotdot(const char *name);
+void resolve_destination(char* src_path, char* dst_path, uint32_t* final_parent_inode, char* final_name);
 void find_recursive(uint32_t current_inode, char* current_path, char* target_name);
 
 const char* BUILTIN_CMDS[] = {
@@ -418,48 +417,22 @@ void handle_autocomplete(int* current_idx) {
         }
     }
     
-    struct EXT2DriverRequest ls_req = {
-        .buf = dir_list_buf, .name = ".", .name_len = 1,
-        .parent_inode = current_inode, .buffer_size = BLOCK_SIZE * 4 
-    };
-    
-    if (read_directory(&ls_req) != 0) return;
+    int size = read_dir_table(current_inode, dir_list_buf);
+    int offset = 0;
+    char filename[256];
+    while (size > 0 && next_dir_entry(dir_list_buf, size, &offset, filename) != NULL) {
+        if (filename[0] == '.') continue;
+        if (strlen(filename) < (size_t) partial_len || memcmp(filename, partial, partial_len) != 0) continue;
 
-    struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) dir_list_buf;
-    uint32_t offset = 0;
-    
-    while (offset < BLOCK_SIZE) { // a directory is exactly one block
-        if (entry->rec_len == 0) break;
-
-        if (entry->inode != 0) {
-            char filename[256];
-            memset(filename, 0, 256);
-            memcpy(filename, (void*)entry + sizeof(struct EXT2DirectoryEntry), entry->name_len);
-            
-            bool match = true;
-            if (filename[0] == '.') match = false; 
-
-            for(int i=0; i<partial_len; i++) {
-                if (filename[i] != partial[i]) { match = false; break; }
-            }
-
-            if (match) {
-                char* remaining = &filename[partial_len];
-                int rem_len = strlen(remaining);
-                
-                if (rem_len > 0 && *current_idx + rem_len < CMD_BUFFER_SIZE - 1) {
-                    puts(remaining, PROMPT_COLOR);
-                    for(int k=0; k<rem_len; k++) {
-                        cmd_buffer[*current_idx] = remaining[k];
-                        (*current_idx)++;
-                    }
-                    cmd_buffer[*current_idx] = '\0';
-                }
-                break; 
-            }
+        char* remaining = &filename[partial_len];
+        int rem_len = strlen(remaining);
+        if (rem_len > 0 && *current_idx + rem_len < CMD_BUFFER_SIZE - 1) {
+            puts(remaining, PROMPT_COLOR);
+            memcpy(&cmd_buffer[*current_idx], remaining, rem_len);
+            *current_idx += rem_len;
+            cmd_buffer[*current_idx] = '\0';
         }
-        offset += entry->rec_len;
-        entry = (struct EXT2DirectoryEntry*)(dir_list_buf + offset);
+        break;
     }
 }
 
@@ -503,13 +476,31 @@ void history_add(const char *cmd) {
 }
 
 void syscall_sleep(uint32_t ms) {
-    syscall(22, ms, 0, 0);
+    syscall(SYSCALL_SLEEP_MS, ms, 0, 0);
+}
+
+/* ================================ LINE EDITING ================================ */
+
+// Move the text cursor left (negative) or right without erasing
+void cursor_move(int32_t delta) {
+    if (delta != 0) syscall(SYSCALL_CURSOR_MOVE, (uint32_t) delta, 0, 0);
+}
+
+/**
+ * Reprint cmd_buffer[from..len), followed by `blanks` spaces to wipe characters
+ * left behind by a deletion, then put the cursor back at `from`.
+ */
+void redraw_from(int from, int len, int blanks) {
+    if (len > from) syscall(SYSCALL_PUTS, (uint32_t) &cmd_buffer[from], len - from, OUTPUT_COLOR);
+    for (int k = 0; k < blanks; k++) syscall(SYSCALL_PUTCHAR, (uint32_t) ' ', OUTPUT_COLOR, 0);
+    cursor_move(-(len - from + blanks));
 }
 
 // Erase the line being typed (on screen and in cmd_buffer) and replace it with text
-void replace_input_line(int *len, const char *text) {
+void replace_input_line(int *len, int *pos, const char *text) {
+    cursor_move(*len - *pos); // go to the end of the line first
     while (*len > 0) {
-        syscall(5, (uint32_t)'\b', OUTPUT_COLOR, 0);
+        syscall(SYSCALL_PUTCHAR, (uint32_t)'\b', OUTPUT_COLOR, 0);
         (*len)--;
     }
     int n = strlen(text);
@@ -517,16 +508,18 @@ void replace_input_line(int *len, const char *text) {
     memcpy(cmd_buffer, text, n);
     cmd_buffer[n] = '\0';
     *len = n;
+    *pos = n;
     puts(cmd_buffer, OUTPUT_COLOR);
 }
 
 void read_command() {
-    int i = 0;
+    int len = 0;             // number of characters in cmd_buffer
+    int pos = 0;             // cursor position inside the line (0..len)
     int history_cursor = -1; // -1 = typing a new line, k = showing history_get(k)
     char c;
     memset(cmd_buffer, 0, CMD_BUFFER_SIZE);
 
-    while (i < CMD_BUFFER_SIZE - 1) {
+    while (len < CMD_BUFFER_SIZE - 1) {
         c = getchar();
         if (c == 0) {
             // Nothing typed: give the CPU away instead of spinning
@@ -535,12 +528,14 @@ void read_command() {
         }
 
         if (c == '\n') {
-            cmd_buffer[i] = '\0';
-            syscall(5, (uint32_t)'\n', OUTPUT_COLOR, 0);
+            cursor_move(len - pos); // output must start below the whole line
+            cmd_buffer[len] = '\0';
+            syscall(SYSCALL_PUTCHAR, (uint32_t)'\n', OUTPUT_COLOR, 0);
             syscall_beep();
             history_add(cmd_buffer);
             return;
         } else if (c == KEY_CTRL_C) {
+            cursor_move(len - pos);
             puts("^C\n", ERROR_COLOR);
             cmd_buffer[0] = '\0';
             return;
@@ -550,25 +545,51 @@ void read_command() {
             const char *entry = (target == -1) ? "" : history_get(target);
             if (entry == NULL) continue; // no older command
             history_cursor = target;
-            replace_input_line(&i, entry);
+            replace_input_line(&len, &pos, entry);
+        } else if (c == KEY_ARROW_LEFT) {
+            if (pos > 0) { pos--; cursor_move(-1); }
+        } else if (c == KEY_ARROW_RIGHT) {
+            if (pos < len) { pos++; cursor_move(1); }
         } else if (c == '\b') {
-            if (i > 0) {
-                i--;
-                cmd_buffer[i] = '\0';
-                syscall(5, (uint32_t)'\b', OUTPUT_COLOR, 0);
+            if (pos == 0) continue;
+            if (pos == len) {
+                // Fast path at the end of the line
+                len--; pos--;
+                cmd_buffer[len] = '\0';
+                syscall(SYSCALL_PUTCHAR, (uint32_t)'\b', OUTPUT_COLOR, 0);
+            } else {
+                memmove(&cmd_buffer[pos - 1], &cmd_buffer[pos], len - pos);
+                len--; pos--;
+                cmd_buffer[len] = '\0';
+                cursor_move(-1);
+                redraw_from(pos, len, 1);
             }
         } else if (c == '\t') {
-            cmd_buffer[i] = '\0';
-            handle_autocomplete(&i);
+            if (pos == len) { // complete only at the end of the line
+                cmd_buffer[len] = '\0';
+                handle_autocomplete(&len);
+                pos = len;
+            }
         } else if ((unsigned char) c >= 0x20 && (unsigned char) c < 0x7F) {
-            cmd_buffer[i] = c;
-            syscall(5, (uint32_t)c, OUTPUT_COLOR, 0);
-            i++;
+            if (pos == len) {
+                cmd_buffer[len++] = c;
+                pos++;
+                syscall(SYSCALL_PUTCHAR, (uint32_t)c, OUTPUT_COLOR, 0);
+            } else {
+                // Insert in the middle: shift the tail right and redraw it
+                memmove(&cmd_buffer[pos + 1], &cmd_buffer[pos], len - pos);
+                cmd_buffer[pos] = c;
+                len++;
+                cmd_buffer[len] = '\0';
+                redraw_from(pos, len, 0);
+                cursor_move(1);
+                pos++;
+            }
         }
-        // Other control / special keys (left/right arrows, Ctrl+letter) are ignored
+        // Other control keys (Ctrl+letter except Ctrl+C) are ignored
     }
-    cmd_buffer[i] = '\0';
-    syscall(5, (uint32_t)'\n', OUTPUT_COLOR, 0);
+    cmd_buffer[len] = '\0';
+    syscall(SYSCALL_PUTCHAR, (uint32_t)'\n', OUTPUT_COLOR, 0);
 }
 
 void parse_command() {
@@ -587,7 +608,7 @@ void eval_command() {
     }
 
     if (!strcmp(argv[0], "ls")) {
-        cmd_ls();
+        cmd_ls(argc >= 2 ? argv[1] : NULL);
     }
     else if (!strcmp(argv[0], "cat")) {
         if (argc >= 2) {
@@ -782,13 +803,13 @@ int main(void) {
 void cmd_help() {
     puts("\n--- Available Commands ---\n", HEADER_COLOR);
     puts("Filesystem:\n", DIR_COLOR);
-    puts("  ls              - List contents\n", OUTPUT_COLOR);
+    puts("  ls [dir]        - List contents\n", OUTPUT_COLOR);
     puts("  cd <path>       - Change directory (/, .., a/b)\n", OUTPUT_COLOR);
     puts("  mkdir <dir>     - Create directory\n", OUTPUT_COLOR);
     puts("  cat <file>      - Show file content\n", OUTPUT_COLOR);
     puts("  rm [-r] <path>  - Remove file/dir (-r: recursive)\n", OUTPUT_COLOR);
     puts("  cp <src> <dst>  - Copy file/dir\n", OUTPUT_COLOR);
-    puts("  mv <src> <dst>  - Move/Rename\n", OUTPUT_COLOR);
+    puts("  mv <src> <dst>  - Move/Rename (instant, no copy)\n", OUTPUT_COLOR);
     puts("  find <name>     - Search recursively\n", OUTPUT_COLOR);
     puts("  grep <pat> <f>  - Search text in file\n", OUTPUT_COLOR);
     
@@ -861,50 +882,40 @@ void cmd_sh(char* path) {
 }
 
 
-void cmd_ls() {
-    uint8_t dir_buffer[BLOCK_SIZE * 4]; 
-    struct EXT2DriverRequest ls_req = {
-        .buf = dir_buffer, .name = ".", .name_len = 1,
-        .parent_inode = current_inode, .buffer_size = BLOCK_SIZE * 4
-    };
+void cmd_ls(char *path) {
+    uint32_t dir = path == NULL ? current_inode : resolve_path(path);
+    if (dir == 0) {
+        puts("ls: no such file or directory\n", ERROR_COLOR);
+        return;
+    }
+    if (!is_directory_inode(dir)) {
+        puts("ls: not a directory\n", ERROR_COLOR);
+        return;
+    }
 
-    int8_t ret = read_directory(&ls_req);
-    
-    if (ret != 0) {
+    uint8_t table[EXT2_DIR_MAX_SIZE];
+    int size = read_dir_table(dir, table);
+    if (size < 0) {
         puts("ls: cannot read directory\n", ERROR_COLOR);
         return;
     }
 
-    uint32_t offset = 0;
-    struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) dir_buffer;
-    
     // Header Table (UI Improvement)
     puts("Type    | Name\n", HEADER_COLOR);
     puts("--------|--------------------\n", 0x08);
 
-    while (offset < BLOCK_SIZE) {
-        if (entry->inode == 0) {
-            offset += entry->rec_len;
-            entry = (struct EXT2DirectoryEntry*)(dir_buffer + offset);
-            continue;
-        }
-
-        char filename[256];
-        memset(filename, 0, 256);
-        memcpy(filename, (void*)entry + sizeof(struct EXT2DirectoryEntry), entry->name_len);
-        
+    int offset = 0;
+    char filename[256];
+    struct EXT2DirectoryEntry *entry;
+    while ((entry = next_dir_entry(table, size, &offset, filename)) != NULL) {
         if (entry->file_type == EXT2_FT_DIR) {
-            puts("DIR     | ", DIR_COLOR); 
+            puts("DIR     | ", DIR_COLOR);
             puts(filename, DIR_COLOR);
         } else {
             puts("FILE    | ", OUTPUT_COLOR);
             puts(filename, OUTPUT_COLOR);
         }
         puts("\n", OUTPUT_COLOR);
-
-        offset += entry->rec_len;
-        if (entry->rec_len == 0) break;
-        entry = (struct EXT2DirectoryEntry*)(dir_buffer + offset);
     }
     puts("\n", OUTPUT_COLOR);
 }
@@ -931,7 +942,7 @@ void cmd_cat(char* path) {
         puts("cat: error reading file\n", ERROR_COLOR);
     } else {
         // Print exactly file-size bytes (the kernel reports it in buffer_size)
-        syscall(6, (uint32_t) fs_buffer, req.buffer_size, OUTPUT_COLOR);
+        syscall(SYSCALL_PUTS, (uint32_t) fs_buffer, req.buffer_size, OUTPUT_COLOR);
         puts("\n", OUTPUT_COLOR);
     }
 }
@@ -1009,29 +1020,19 @@ int8_t remove_entry(uint32_t parent, char *name, bool recursive) {
     int8_t ret = delete_file(&req);
     if (ret != 2 || !recursive) return ret;
 
-    // Directory not empty: delete children first. Directories are a single block,
-    // and we iterate over our own copy, so deleting while iterating is safe.
+    // Directory not empty: delete its children first. We iterate over our own copy
+    // of the directory table, so deleting while iterating is safe.
     uint32_t dir_inode = find_inode(&req);
-    uint8_t dir_buf[BLOCK_SIZE];
-    struct EXT2DriverRequest ls = {
-        .buf = dir_buf, .name = ".", .name_len = 1, .parent_inode = dir_inode, .buffer_size = BLOCK_SIZE
-    };
-    if (read_directory(&ls) != 0) return -1;
+    uint8_t table[EXT2_DIR_MAX_SIZE];
+    int size = read_dir_table(dir_inode, table);
+    if (size < 0) return -1;
 
-    uint32_t offset = 0;
-    while (offset < BLOCK_SIZE) {
-        struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*)(dir_buf + offset);
-        if (entry->rec_len == 0) break;
-        if (entry->inode != 0) {
-            char child[256];
-            memcpy(child, (char*) entry + sizeof(struct EXT2DirectoryEntry), entry->name_len);
-            child[entry->name_len] = '\0';
-            if (strcmp(child, ".") != 0 && strcmp(child, "..") != 0) {
-                int8_t child_ret = remove_entry(dir_inode, child, true);
-                if (child_ret != 0) return child_ret;
-            }
-        }
-        offset += entry->rec_len;
+    int offset = 0;
+    char child[256];
+    while (next_dir_entry(table, size, &offset, child) != NULL) {
+        if (is_dot_or_dotdot(child)) continue;
+        int8_t child_ret = remove_entry(dir_inode, child, true);
+        if (child_ret != 0) return child_ret;
     }
     return delete_file(&req);
 }
@@ -1091,31 +1092,19 @@ int copy_recursive(uint32_t src_inode, uint32_t dst_parent_inode, char* dst_name
     uint32_t new_dst_inode = find_inode(&req_mk);
     if (new_dst_inode == 0) return -1;
 
-    uint8_t dir_buf[BLOCK_SIZE * 4];
-    struct EXT2DriverRequest req_ls = {
-        .buf = dir_buf, .name = ".", .name_len = 1,
-        .parent_inode = src_inode, .buffer_size = sizeof(dir_buf)
-    };
-    if (read_directory(&req_ls) != 0) return -1;
+    uint8_t table[EXT2_DIR_MAX_SIZE];
+    int size = read_dir_table(src_inode, table);
+    if (size < 0) return -1;
 
-    struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)dir_buf;
-    uint32_t offset = 0;
-    while (offset < BLOCK_SIZE) { // a directory is exactly one block
-        if (entry->inode != 0) {
-            char name[256];
-            memset(name, 0, 256);
-            memcpy(name, (void*)entry + sizeof(struct EXT2DirectoryEntry), entry->name_len);
-
-            if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
-                int child_ret = (entry->file_type == EXT2_FT_DIR)
-                    ? copy_recursive(entry->inode, new_dst_inode, name)
-                    : copy_file(src_inode, name, new_dst_inode, name);
-                if (child_ret != 0) return -1;
-            }
-        }
-        offset += entry->rec_len;
-        if (entry->rec_len == 0) break;
-        entry = (struct EXT2DirectoryEntry*)(dir_buf + offset);
+    int offset = 0;
+    char name[256];
+    struct EXT2DirectoryEntry *entry;
+    while ((entry = next_dir_entry(table, size, &offset, name)) != NULL) {
+        if (is_dot_or_dotdot(name)) continue;
+        int child_ret = (entry->file_type == EXT2_FT_DIR)
+            ? copy_recursive(entry->inode, new_dst_inode, name)
+            : copy_file(src_inode, name, new_dst_inode, name);
+        if (child_ret != 0) return -1;
     }
     return 0;
 }
@@ -1129,6 +1118,45 @@ int copy_recursive(uint32_t src_inode, uint32_t dst_parent_inode, char* dst_name
 bool is_directory_inode(uint32_t inode) {
     struct EXT2DriverRequest req = { .parent_inode = inode, .name = ".", .name_len = 1 };
     return inode != 0 && find_inode(&req) == inode;
+}
+
+/**
+ * Read the whole directory table of dir_inode into buf (EXT2_DIR_MAX_SIZE bytes).
+ * @return table size in bytes, or -1 if dir_inode is not a readable directory
+ */
+int read_dir_table(uint32_t dir_inode, uint8_t *buf) {
+    struct EXT2DriverRequest req = {
+        .buf = buf, .name = ".", .name_len = 1, .parent_inode = dir_inode, .buffer_size = EXT2_DIR_MAX_SIZE
+    };
+    if (read_directory(&req) != 0) return -1;
+    return (int) req.buffer_size; // the kernel reports the real size (one or more blocks)
+}
+
+/**
+ * Iterate over a directory table read by read_dir_table(). Start with *offset = 0.
+ * @param name_out receives the '\0' terminated entry name (256 bytes)
+ * @return the next used entry, or NULL at the end of the table
+ */
+struct EXT2DirectoryEntry* next_dir_entry(uint8_t *table, int size, int *offset, char *name_out) {
+    while (*offset < size) {
+        struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*)(table + *offset);
+        if (entry->rec_len == 0) {
+            // Corrupt entry: skip to the next block instead of looping forever
+            *offset = (*offset / BLOCK_SIZE + 1) * BLOCK_SIZE;
+            continue;
+        }
+        *offset += entry->rec_len;
+        if (entry->inode != 0) {
+            memcpy(name_out, (char*) entry + sizeof(struct EXT2DirectoryEntry), entry->name_len);
+            name_out[entry->name_len] = '\0';
+            return entry;
+        }
+    }
+    return NULL;
+}
+
+bool is_dot_or_dotdot(const char *name) {
+    return !strcmp(name, ".") || !strcmp(name, "..");
 }
 
 /**
@@ -1319,63 +1347,71 @@ int cmd_cp(char* src, char* dst) {
     return 0;
 }
 
+int8_t syscall_rename(uint32_t src_parent, char *src_name, uint32_t dst_parent, char *dst_name) {
+    struct EXT2RenameRequest req = {
+        .src_parent = src_parent, .src_name = src_name, .src_name_len = strlen(src_name),
+        .dst_parent = dst_parent, .dst_name = dst_name, .dst_name_len = strlen(dst_name)
+    };
+    int8_t ret = -1;
+    syscall(SYSCALL_RENAME, (uint32_t) &req, (uint32_t) &ret, 0);
+    return ret;
+}
+
 void cmd_mv(char* src, char* dst) {
     char src_name[256];
     uint32_t src_parent = resolve_parent(src, src_name);
     struct EXT2DriverRequest req = { .parent_inode = src_parent, .name = src_name, .name_len = strlen(src_name) };
     uint32_t src_inode = src_parent == 0 ? 0 : find_inode(&req);
-    if (src_inode != 0 && inode_is_within(current_inode, src_inode)) {
+    if (src_inode == 0) {
+        puts("mv: source not found\n", ERROR_COLOR);
+        return;
+    }
+    // The inode would stay valid, but the path shown in the prompt would not
+    if (inode_is_within(current_inode, src_inode)) {
         puts("mv: cannot move the current directory or its parent\n", ERROR_COLOR);
         return;
     }
 
-    // Copy then delete the original (recursively, so non-empty directories move too)
-    if (cmd_cp(src, dst) == 0) {
-        if (remove_entry(src_parent, src_name, true) != 0) {
-            puts("mv: copied, but failed to remove source\n", ERROR_COLOR);
-        }
-    } else {
-        puts("mv: failed to move\n", ERROR_COLOR);
+    uint32_t dst_parent;
+    char dst_name[256];
+    resolve_destination(src, dst, &dst_parent, dst_name); // "mv a dir" -> dir/a
+    if (dst_parent == 0) {
+        puts("mv: destination directory not found\n", ERROR_COLOR);
+        return;
+    }
+
+    // Rename only moves the directory entry: O(1), no data is copied
+    switch (syscall_rename(src_parent, src_name, dst_parent, dst_name)) {
+        case 0:  break;
+        case 2:  puts("mv: destination already exists\n", ERROR_COLOR); break;
+        case 3:  puts("mv: cannot move a directory into itself\n", ERROR_COLOR); break;
+        case -1: puts("mv: destination directory is full\n", ERROR_COLOR); break;
+        default: puts("mv: failed to move\n", ERROR_COLOR); break;
     }
 }
 
-void find_recursive(uint32_t current_inode, char* current_path, char* target_name) {
-    uint8_t dir_buf[BLOCK_SIZE * 4];
-    struct EXT2DriverRequest req = {
-        .buf = dir_buf, .name = ".", .name_len = 1,
-        .parent_inode = current_inode, .buffer_size = sizeof(dir_buf)
-    };
+void find_recursive(uint32_t dir_inode, char* current_path, char* target_name) {
+    uint8_t table[EXT2_DIR_MAX_SIZE];
+    int size = read_dir_table(dir_inode, table);
+    if (size < 0) return;
 
-    if (read_directory(&req) != 0) return;
-
-    struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)dir_buf;
-    uint32_t offset = 0;
-
-    while (offset < BLOCK_SIZE) { // a directory is exactly one block
-        if (entry->inode != 0) {
-            char name[256];
-            memset(name, 0, 256);
-            memcpy(name, (void*)entry + sizeof(struct EXT2DirectoryEntry), entry->name_len);
-
-            if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
-                if (strcmp(name, target_name) == 0) {
-                    puts(current_path, PATH_COLOR);
-                    puts(name, PATH_COLOR);
-                    puts("\n", OUTPUT_COLOR);
-                }
-                if (entry->file_type == EXT2_FT_DIR) {
-                    char new_path[256];
-                    memset(new_path, 0, 256);
-                    strcpy(new_path, current_path);
-                    strcat(new_path, name);
-                    strcat(new_path, "/");
-                    find_recursive(entry->inode, new_path, target_name);
-                }
-            }
+    int offset = 0;
+    char name[256];
+    struct EXT2DirectoryEntry *entry;
+    while ((entry = next_dir_entry(table, size, &offset, name)) != NULL) {
+        if (is_dot_or_dotdot(name)) continue;
+        if (strcmp(name, target_name) == 0) {
+            puts(current_path, PATH_COLOR);
+            puts(name, PATH_COLOR);
+            puts("\n", OUTPUT_COLOR);
         }
-        offset += entry->rec_len;
-        if (entry->rec_len == 0) break;
-        entry = (struct EXT2DirectoryEntry*)(dir_buf + offset);
+        if (entry->file_type == EXT2_FT_DIR && strlen(current_path) + strlen(name) + 2 < 256) {
+            char new_path[256];
+            strcpy(new_path, current_path);
+            strcat(new_path, name);
+            strcat(new_path, "/");
+            find_recursive(entry->inode, new_path, target_name);
+        }
     }
 }
 
@@ -1654,7 +1690,7 @@ void cmd_music() {
 
 uint32_t syscall_get_ticks() {
     uint32_t ticks = 0;
-    syscall(21, (uint32_t)&ticks, 0, 0);
+    syscall(SYSCALL_UPTIME_MS, (uint32_t)&ticks, 0, 0);
     return ticks;
 }
 
@@ -1680,7 +1716,7 @@ bool user_wants_quit() {
 }
 
 void syscall_framebuffer_write(uint8_t* buffer) {
-    syscall(19, (uint32_t)buffer, 0, 0);
+    syscall(SYSCALL_FRAMEBUFFER_WRITE, (uint32_t)buffer, 0, 0);
 }
 
 void cmd_badapple() {
@@ -1808,6 +1844,6 @@ void cmd_badapple() {
 
 void cmd_shutdown() {
     puts("System Shutdown...\n", 0x0C);
-    syscall(18, 0, 0, 0);
+    syscall(SYSCALL_SHUTDOWN, 0, 0, 0);
 }
 

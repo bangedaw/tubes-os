@@ -93,12 +93,15 @@ Berikut adalah daftar fitur yang telah diimplementasikan dalam tapOS:
 * **Exception Isolation**: *Page fault*, *division by zero*, GPF, dll. dari program user hanya mematikan proses tersebut (dengan pesan), bukan seluruh OS. Exception di kernel menampilkan *kernel panic* beserta EIP/CR2.
 * **Paging**: Manajemen memori virtual untuk isolasi alamat memori kernel dan user. Page directory diambil dari *pool* statis di kernel (4 KiB per proses, bukan 1 frame 4 MiB).
 * **Scheduler**: Penjadwalan proses (*Multitasking*) dengan algoritma Round Robin, plus timer 1000 Hz untuk `sleep` yang tidak *busy-wait*.
-* **System Calls**: Interface penghubung antara user program dan kernel. Setiap pointer dari user divalidasi agar program tidak bisa membuat kernel menulis ke memori kernel.
+* **System Calls**: Interface penghubung antara user program dan kernel, di-*dispatch* lewat tabel syscall. Nomor syscall didefinisikan sekali di `src/header/stdlib/syscall.h` dan dipakai bersama kernel & semua program user. Setiap pointer dari user divalidasi agar program tidak bisa membuat kernel menulis ke memori kernel.
+* **Serial Console (COM1)**: Seluruh output console dan log kernel (`klog`) juga dikirim ke serial port, sehingga bisa dibaca di terminal host.
 
 ### 🗄️ Filesystem (The Vice-Leader)
 > *Menjaga data tetap terorganisir dan aman.*
 * **EXT2 Support**: Driver untuk membaca dan menulis filesystem EXT2 (8 *block group* x 4096 block, seluruh 16 MB disk terpakai).
 * **File Besar**: Direct, *singly indirect*, dan *doubly indirect block* (maksimal ~8 MiB per file).
+* **Direktori Besar**: Satu folder bisa tumbuh hingga 12 block (~380 file bernama pendek).
+* **Rename**: `mv` memindahkan entri direktori secara instan tanpa menyalin data.
 * **CRUD Operations**: Kemampuan membuat folder, menulis file, membaca direktori, dan menghapus file. Penghapusan membebaskan semua block (termasuk block indirect), dan penulisan yang gagal (disk/direktori penuh) di-*rollback* tanpa kebocoran.
 
 ### 💻 User Shell (The Partner)
@@ -114,12 +117,12 @@ Berikut adalah senjata (command) yang bisa kamu gunakan di terminal **tapOS**:
 ### 📂 File Operations
 | Command | 📝 Deskripsi |
 | :--- | :--- |
-| `ls` | Menampilkan daftar file dan folder di direktori saat ini. |
+| `ls [dir]` | Menampilkan daftar file dan folder (default: direktori saat ini). |
 | `cd <path>` | Berpindah direktori (`..`, `/`, `a/b`, `/folder1`). |
 | `mkdir <dir>` | Membuat markas (folder) baru. |
 | `cat <file>` | Membaca isi surat/file teks. |
 | `cp <src> <dst>` | Menyalin file atau folder (rekursif). |
-| `mv <src> <dst>` | Memindahkan atau mengubah nama file/folder. |
+| `mv <src> <dst>` | Memindahkan atau mengubah nama file/folder (instan, tanpa menyalin data). |
 | `rm [-r] <path>` | Menghancurkan (menghapus) file atau folder. `-r` untuk folder yang berisi. |
 | `find <name>` | Mencari jejak file secara rekursif. |
 | `grep <pat> <file>` | Mencari pola teks tertentu di dalam file. |
@@ -148,6 +151,7 @@ Berikut adalah senjata (command) yang bisa kamu gunakan di terminal **tapOS**:
 | Tombol | 📝 Fungsi |
 | :--- | :--- |
 | `↑` / `↓` | Menelusuri *history* perintah (16 terakhir). |
+| `←` / `→` | Menggeser kursor untuk mengedit di tengah baris. |
 | `Tab` | *Autocomplete* nama command / file. |
 | `Ctrl+C` | Membatalkan baris yang sedang diketik. |
 | `Caps Lock` | Huruf kapital. |
@@ -173,6 +177,18 @@ Pastikan Anda memiliki *dependencies* berikut: `gcc` (dengan dukungan `-m32`), `
     ```
 
     `make run` menjalankan QEMU dengan `-s -S` sehingga OS **menunggu debugger GDB** terhubung di port 1234 (lihat konfigurasi `.vscode/launch.json`). Gunakan `make run-nodbg` untuk langsung menjalankan OS.
+
+    Pada `make run-nodbg`, log kernel dan seluruh output console muncul di terminal (serial port COM1). Pada `make run`, log serial ditulis ke `bin/serial.log`.
+
+3.  **Jalankan Test**
+
+    ```bash
+    make test-fs    # unit test filesystem di host (AddressSanitizer + UBSan)
+    make test-e2e   # boot tapOS di QEMU headless, ketik perintah, cek output (butuh python3)
+    make test       # keduanya
+    ```
+
+    Test yang sama dijalankan otomatis oleh GitHub Actions (`.github/workflows/ci.yml`) di setiap push ke `main` dan setiap pull request.
 
 ## 🎨 Maskot Kelompok
 

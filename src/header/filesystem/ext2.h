@@ -28,6 +28,9 @@
 // Max file size: (12 + 128 + 128*128) * 512 B ~= 8 MiB
 #define EXT2_MAX_FILE_BLOCKS \
     (EXT2_DIRECT_BLOCKS + EXT2_PTRS_PER_BLOCK + EXT2_PTRS_PER_BLOCK * EXT2_PTRS_PER_BLOCK)
+// Directories grow block by block, using only the direct block pointers
+#define EXT2_DIR_MAX_BLOCKS       EXT2_DIRECT_BLOCKS
+#define EXT2_DIR_MAX_SIZE         (EXT2_DIR_MAX_BLOCKS * BLOCK_SIZE) // 6 KiB
 
 
 
@@ -64,6 +67,19 @@ struct EXT2DriverRequest
     uint32_t buffer_size; 
 
     bool is_directory; 
+}__attribute__((packed));
+
+/**
+ * EXT2RenameRequest: move / rename src_parent/src_name to dst_parent/dst_name
+ */
+struct EXT2RenameRequest
+{
+    uint32_t src_parent;
+    char *src_name;
+    uint8_t src_name_len;
+    uint32_t dst_parent;
+    char *dst_name;
+    uint8_t dst_name_len;
 }__attribute__((packed));
 
 /**
@@ -324,13 +340,23 @@ uint32_t find_entry_in_dir(uint32_t parent_inode_number, const char *name, uint8
 int8_t add_entry_to_dir(uint32_t parent_inode_number, uint32_t child_inode_number, const char *name, uint8_t name_len, uint8_t file_type);
 int8_t remove_entry_from_dir(uint32_t parent_inode_number, const char *name, uint8_t name_len);
 
+/**
+ * @brief Move / rename an entry without copying its data. A moved directory gets
+ * its ".." updated. Moving a directory into itself (or below itself) is refused.
+ * @return 0 success - 1 source not found - 2 destination exists -
+ *         3 invalid (".", "..", empty name, dir into itself) - 4 destination parent invalid -
+ *         -1 destination directory full
+ */
+int8_t rename_entry(uint32_t src_parent, const char *src_name, uint8_t src_name_len,
+                    uint32_t dst_parent, const char *dst_name, uint8_t dst_name_len);
+
 
 /* =============================== CRUD FUNC ======================================== */
 
 /**
  * @brief EXT2 Folder / Directory read
- * @param request buf point to struct EXT2 Directory
- * @return Error code: 0 success - 1 not a folder - 2 not found - 3 parent folder invalid - -1 unknown
+ * @param request buf point to struct EXT2 Directory. On success buffer_size is set to the directory size
+ * @return Error code: 0 success - 1 not a folder - 2 not found / buffer too small - 3 parent folder invalid - -1 unknown
  */
 int8_t read_directory(struct EXT2DriverRequest *prequest);
 

@@ -278,6 +278,18 @@ bool write_inode(struct EXT2Inode *inode_buf, uint32_t inode_number){
     return true;
 }
 
+/* ============================ DIRECTORY HELPERS ============================= */
+
+/*
+ * A directory is a list of 512 B blocks stored in its direct block pointers
+ * (max EXT2_DIR_MAX_BLOCKS). Entries never cross a block boundary: the last entry
+ * of every block has rec_len reaching the end of that block.
+ */
+static uint32_t dir_block_count(struct EXT2Inode *dir) {
+    uint32_t count = dir->i_size / BLOCK_SIZE;
+    return count > EXT2_DIR_MAX_BLOCKS ? EXT2_DIR_MAX_BLOCKS : count;
+}
+
 uint32_t find_entry_in_dir(uint32_t parent_inode_number, const char *name, uint8_t name_len){
     struct EXT2Inode parent_inode;
 
@@ -285,23 +297,21 @@ uint32_t find_entry_in_dir(uint32_t parent_inode_number, const char *name, uint8
     if (!(parent_inode.i_mode & EXT2_S_IFDIR)) return 0;
 
     struct BlockBuffer block_buf;
-    if (parent_inode.i_block[0] == 0) return 0;
-    read_blocks(&block_buf, parent_inode.i_block[0], 1);
+    for (uint32_t b = 0; b < dir_block_count(&parent_inode); b++) {
+        if (parent_inode.i_block[b] == 0) continue;
+        read_blocks(&block_buf, parent_inode.i_block[b], 1);
 
-    struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*) block_buf.buf;
-    uint32_t offset = 0;
-    while (offset < parent_inode.i_size && offset < BLOCK_SIZE) {
-        if (entry->inode != 0 && entry->name_len == name_len) {
-            char *entry_name = get_entry_name(entry);
-            if (memcmp(entry_name, name, name_len) == 0) {
+        uint32_t offset = 0;
+        while (offset < BLOCK_SIZE) {
+            struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*)(block_buf.buf + offset);
+            if (entry->rec_len == 0) break; // corrupt entry, avoid infinite loop
+            if (entry->inode != 0 && entry->name_len == name_len &&
+                memcmp(get_entry_name(entry), name, name_len) == 0) {
                 return entry->inode;
             }
+            offset += entry->rec_len;
         }
-        if (entry->rec_len == 0) break; // corrupt entry, avoid infinite loop
-        offset += entry->rec_len;
-        entry = (struct EXT2DirectoryEntry*)((uint8_t*)block_buf.buf + offset);
     }
-
     return 0;
 }
 
@@ -420,7 +430,9 @@ int8_t read_directory(struct EXT2DriverRequest *request){
         read_node_data(&dir_inode, (uint8_t*) request->buf, bytes_to_read);
     }
 
-    return buffer_too_small ? 2 : 0;
+    if (buffer_too_small) return 2;
+    request->buffer_size = dir_inode.i_size; // report the real directory size
+    return 0;
 }
 
 int8_t write(struct EXT2DriverRequest *request) {
@@ -685,31 +697,54 @@ int8_t add_entry_to_dir(uint32_t parent_inode_number, uint32_t child_inode_numbe
         return -1;
 
     struct BlockBuffer blk;
-    read_blocks(&blk, parent.i_block[0], 1);
-
     uint16_t needed = get_entry_record_len(name_len);
-    uint32_t offset = 0;
-    struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*) blk.buf;
-    while (offset < BLOCK_SIZE) {
-        if (entry->rec_len == 0) break; // corrupt entry
-        // An unused entry (inode 0) can be reused as a whole
-        uint16_t real_size = entry->inode == 0 ? 0 : get_entry_record_len(entry->name_len);
-        if (entry->rec_len >= real_size + needed) {
-            /* we can split this record */
-            struct EXT2DirectoryEntry *new_entry = (struct EXT2DirectoryEntry*)((uint8_t*)entry + real_size);
-            new_entry->rec_len = entry->rec_len - real_size;
-            new_entry->inode = child_inode_number;
-            new_entry->name_len = name_len;
-            new_entry->file_type = file_type;
-            memcpy(get_entry_name(new_entry), name, name_len);
-            if (real_size != 0) entry->rec_len = real_size;
-            write_blocks(&blk, parent.i_block[0], 1);
-            return 0;
+    uint32_t blocks = dir_block_count(&parent);
+
+    // 1. Try to fit the entry into an existing block
+    for (uint32_t b = 0; b < blocks; b++) {
+        read_blocks(&blk, parent.i_block[b], 1);
+        uint32_t offset = 0;
+        while (offset < BLOCK_SIZE) {
+            struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*)(blk.buf + offset);
+            if (entry->rec_len == 0) break; // corrupt entry
+            // An unused entry (inode 0) can be reused as a whole
+            uint16_t real_size = entry->inode == 0 ? 0 : get_entry_record_len(entry->name_len);
+            if (entry->rec_len >= real_size + needed) {
+                /* we can split this record */
+                struct EXT2DirectoryEntry *new_entry = (struct EXT2DirectoryEntry*)((uint8_t*)entry + real_size);
+                new_entry->rec_len = entry->rec_len - real_size;
+                new_entry->inode = child_inode_number;
+                new_entry->name_len = name_len;
+                new_entry->file_type = file_type;
+                memcpy(get_entry_name(new_entry), name, name_len);
+                if (real_size != 0) entry->rec_len = real_size;
+                write_blocks(&blk, parent.i_block[b], 1);
+                return 0;
+            }
+            offset += entry->rec_len;
         }
-        offset += entry->rec_len;
-        entry = (struct EXT2DirectoryEntry*)(blk.buf + offset);
     }
-    return -1; // directory block is full
+
+    // 2. Every block is full: grow the directory by one block
+    if (blocks >= EXT2_DIR_MAX_BLOCKS) return -1;
+    uint32_t new_block = allocate_block(inode_to_bgd(parent_inode_number));
+    if (new_block == 0) return -1;
+
+    memset(&blk, 0, BLOCK_SIZE);
+    struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*) blk.buf;
+    entry->inode = child_inode_number;
+    entry->rec_len = BLOCK_SIZE; // the only entry spans the whole block
+    entry->name_len = name_len;
+    entry->file_type = file_type;
+    memcpy(get_entry_name(entry), name, name_len);
+    write_blocks(&blk, new_block, 1);
+
+    parent.i_block[blocks] = new_block;
+    parent.i_size += BLOCK_SIZE;
+    parent.i_blocks++;
+    write_inode(&parent, parent_inode_number);
+    sync_metadata();
+    return 0;
 }
 
 /* 6) is_directory_empty: true if the directory only contains "." and ".." */
@@ -717,23 +752,24 @@ bool is_directory_empty(uint32_t inode) {
     struct EXT2Inode node;
     if (!read_inode(&node, inode))
         return true;
-    struct BlockBuffer blk;
-    read_blocks(&blk, node.i_block[0], 1);
 
-    struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*) blk.buf;
-    uint32_t offset = 0;
-    while (offset < BLOCK_SIZE) {
-        if (entry->inode != 0) {
-            const char *name = get_entry_name(entry);
-            bool is_dot    = entry->name_len == 1 && name[0] == '.';
-            bool is_dotdot = entry->name_len == 2 && name[0] == '.' && name[1] == '.';
-            if (!is_dot && !is_dotdot) {
-                return false;
+    struct BlockBuffer blk;
+    for (uint32_t b = 0; b < dir_block_count(&node); b++) {
+        read_blocks(&blk, node.i_block[b], 1);
+        uint32_t offset = 0;
+        while (offset < BLOCK_SIZE) {
+            struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*)(blk.buf + offset);
+            if (entry->rec_len == 0) break;
+            if (entry->inode != 0) {
+                const char *name = get_entry_name(entry);
+                bool is_dot    = entry->name_len == 1 && name[0] == '.';
+                bool is_dotdot = entry->name_len == 2 && name[0] == '.' && name[1] == '.';
+                if (!is_dot && !is_dotdot) {
+                    return false;
+                }
             }
+            offset += entry->rec_len;
         }
-        if (entry->rec_len == 0) break;
-        offset += entry->rec_len;
-        entry = (struct EXT2DirectoryEntry*)(blk.buf + offset);
     }
     return true;
 }
@@ -790,29 +826,79 @@ int8_t remove_entry_from_dir(uint32_t parent_inode_number, const char *name, uin
     struct EXT2Inode parent;
     if (!read_inode(&parent, parent_inode_number))
         return -1;
+
     struct BlockBuffer blk;
-    read_blocks(&blk, parent.i_block[0], 1);
+    for (uint32_t b = 0; b < dir_block_count(&parent); b++) {
+        read_blocks(&blk, parent.i_block[b], 1);
 
-    uint32_t offset = 0;
-    struct EXT2DirectoryEntry *prev = NULL;
-    struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*) blk.buf;
-
-    while (offset < BLOCK_SIZE) {
-        if (entry->inode != 0 && entry->name_len == name_len &&
-            memcmp(get_entry_name(entry), name, name_len) == 0) {
-            if (prev) {
-                prev->rec_len += entry->rec_len;
-            } else {
-                /* first entry: mark inode = 0 */
-                entry->inode = 0;
+        uint32_t offset = 0;
+        struct EXT2DirectoryEntry *prev = NULL;
+        while (offset < BLOCK_SIZE) {
+            struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry*)(blk.buf + offset);
+            if (entry->rec_len == 0) break;
+            if (entry->inode != 0 && entry->name_len == name_len &&
+                memcmp(get_entry_name(entry), name, name_len) == 0) {
+                if (prev) {
+                    prev->rec_len += entry->rec_len; // merge into the previous entry
+                } else {
+                    entry->inode = 0; // first entry of a block: mark as unused
+                }
+                write_blocks(&blk, parent.i_block[b], 1);
+                return 0;
             }
-            write_blocks(&blk, parent.i_block[0], 1);
-            return 0;
+            offset += entry->rec_len;
+            prev = entry;
         }
-        if (entry->rec_len == 0) break;
-        offset += entry->rec_len;
-        prev = entry;
-        entry = (struct EXT2DirectoryEntry*)(blk.buf + offset);
     }
     return -1;
+}
+
+/* 10) rename_entry */
+int8_t rename_entry(uint32_t src_parent, const char *src_name, uint8_t src_name_len,
+                    uint32_t dst_parent, const char *dst_name, uint8_t dst_name_len) {
+    if (src_name_len == 0 || dst_name_len == 0) return 3;
+    bool src_is_dot = (src_name_len == 1 && src_name[0] == '.') ||
+                      (src_name_len == 2 && src_name[0] == '.' && src_name[1] == '.');
+    if (src_is_dot) return 3;
+
+    uint32_t inode_number = find_entry_in_dir(src_parent, src_name, src_name_len);
+    if (inode_number == 0) return 1;
+
+    struct EXT2Inode dst_dir;
+    if (!read_inode(&dst_dir, dst_parent) || !(dst_dir.i_mode & EXT2_S_IFDIR)) return 4;
+    if (find_entry_in_dir(dst_parent, dst_name, dst_name_len) != 0) return 2;
+
+    struct EXT2Inode node;
+    if (!read_inode(&node, inode_number)) return -1;
+    bool is_directory = (node.i_mode & EXT2_S_IFDIR) != 0;
+
+    if (is_directory) {
+        // Moving a directory below itself would detach a cycle from the tree
+        uint32_t current = dst_parent;
+        for (uint32_t depth = 0; depth < 256 && current != 0; depth++) {
+            if (current == inode_number) return 3;
+            if (current == 1) break;
+            current = find_entry_in_dir(current, "..", 2);
+        }
+    }
+
+    // Link first, then unlink: a failure never loses the file
+    if (add_entry_to_dir(dst_parent, inode_number, dst_name, dst_name_len,
+                         is_directory ? EXT2_FT_DIR : EXT2_FT_REG_FILE) != 0) {
+        return -1;
+    }
+    remove_entry_from_dir(src_parent, src_name, src_name_len);
+
+    // A moved directory must point ".." at its new parent
+    if (is_directory && src_parent != dst_parent) {
+        struct BlockBuffer blk;
+        read_blocks(&blk, node.i_block[0], 1);
+        struct EXT2DirectoryEntry *dot = (struct EXT2DirectoryEntry*) blk.buf;
+        struct EXT2DirectoryEntry *dotdot = (struct EXT2DirectoryEntry*)(blk.buf + dot->rec_len);
+        dotdot->inode = dst_parent;
+        write_blocks(&blk, node.i_block[0], 1);
+    }
+
+    sync_metadata();
+    return 0;
 }

@@ -8,10 +8,14 @@
 #include "header/process/process.h"
 #include "header/stdlib/string.h"
 #include "header/driver/speaker.h"
+#include "header/driver/serial.h"
+#include "header/stdlib/syscall.h"
 
 extern void kernel_putchar(char c, uint8_t color);
 extern void kernel_puts(const char* str, uint32_t count, uint8_t color);
 extern void power_off(void);
+extern void kernel_clear_screen(void);
+extern void kernel_move_cursor(int32_t delta);
 
 struct ProcessInfo {
     uint32_t pid;
@@ -124,6 +128,7 @@ static void kill_current_process(const char *reason) {
     struct ProcessControlBlock *pcb = process_get_current_running_pcb();
     if (pcb != NULL) {
         if (reason != NULL) {
+            klog("killing pid %u '%s': %s", pcb->metadata.pid, pcb->metadata.name, reason);
             kprint("\n[tapOS] Process '", 0x0C);
             kprint(pcb->metadata.name, 0x0C);
             kprint("' (pid ", 0x0C);
@@ -139,6 +144,10 @@ static void kill_current_process(const char *reason) {
 
 static void kernel_panic(struct InterruptFrame *frame) {
     __asm__ volatile("cli");
+    uint32_t fault_addr;
+    __asm__ volatile("mov %%cr2, %0" : "=r"(fault_addr));
+    klog("KERNEL PANIC: %s at eip %p, error %x, cr2 %p", exception_names[frame->int_number],
+         (void*) frame->int_stack.eip, frame->int_stack.error_code, (void*) fault_addr);
     kprint("\n*** KERNEL PANIC: ", 0x4F);
     kprint(exception_names[frame->int_number], 0x4F);
     kprint(" ***\n", 0x4F);
@@ -263,172 +272,213 @@ static bool user_exec_request_valid(struct ProcessCreateRequest *req) {
 
 /* ================================= SYSCALLS ================================== */
 
+/*
+ * One handler per system call, dispatched through syscall_table[] (indexed by
+ * enum SyscallNumber from header/stdlib/syscall.h, shared with user programs).
+ * Every handler receives the saved registers of the caller.
+ */
+typedef void (*SyscallHandler)(struct CPURegister *regs);
+
+#define ARG_EBX (regs->general.ebx)
+#define ARG_ECX (regs->general.ecx)
+#define ARG_EDX (regs->general.edx)
+
+static void sys_read(struct CPURegister *regs) {
+    struct EXT2DriverRequest *req = (struct EXT2DriverRequest*) ARG_EBX;
+    REQUIRE_USER(user_request_valid(req, true) && user_buffer_valid(ARG_ECX, sizeof(int8_t)));
+    *((int8_t*) ARG_ECX) = read_file_sized(req);
+}
+
+static void sys_read_directory(struct CPURegister *regs) {
+    struct EXT2DriverRequest *req = (struct EXT2DriverRequest*) ARG_EBX;
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(struct EXT2DriverRequest)) &&
+                 user_request_valid(req, req->buf != NULL) && user_buffer_valid(ARG_ECX, sizeof(int8_t)));
+    *((int8_t*) ARG_ECX) = read_directory(req);
+}
+
+static void sys_write(struct CPURegister *regs) {
+    struct EXT2DriverRequest *req = (struct EXT2DriverRequest*) ARG_EBX;
+    REQUIRE_USER(user_request_valid(req, true) && user_buffer_valid(ARG_ECX, sizeof(int8_t)));
+    *((int8_t*) ARG_ECX) = write(req);
+}
+
+static void sys_delete(struct CPURegister *regs) {
+    struct EXT2DriverRequest *req = (struct EXT2DriverRequest*) ARG_EBX;
+    REQUIRE_USER(user_request_valid(req, false) && user_buffer_valid(ARG_ECX, sizeof(int8_t)));
+    *((int8_t*) ARG_ECX) = delete(*req);
+}
+
+static void sys_getchar(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(char)));
+    get_keyboard_buffer((char*) ARG_EBX);
+}
+
+static void sys_putchar(struct CPURegister *regs) {
+    kernel_putchar((char) ARG_EBX, (uint8_t) ARG_ECX);
+}
+
+static void sys_puts(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, ARG_ECX));
+    kernel_puts((const char*) ARG_EBX, ARG_ECX, (uint8_t) ARG_EDX);
+}
+
+static void sys_keyboard_activate(struct CPURegister *regs) {
+    (void) regs;
+    keyboard_state_activate();
+}
+
+static void sys_find_entry(struct CPURegister *regs) {
+    struct EXT2DriverRequest *req = (struct EXT2DriverRequest*) ARG_EBX;
+    REQUIRE_USER(user_request_valid(req, false) && user_buffer_valid(ARG_ECX, sizeof(uint32_t)));
+    *((uint32_t*) ARG_ECX) = find_entry_in_dir(req->parent_inode, req->name, req->name_len);
+}
+
+static void sys_clear_screen(struct CPURegister *regs) {
+    (void) regs;
+    kernel_clear_screen();
+}
+
+static void sys_exit(struct CPURegister *regs) {
+    (void) regs;
+    kill_current_process(NULL);
+}
+
+static void sys_exec(struct CPURegister *regs) {
+    struct ProcessCreateRequest *req = (struct ProcessCreateRequest*) ARG_EBX;
+    REQUIRE_USER(user_exec_request_valid(req) && user_buffer_valid(ARG_ECX, sizeof(int32_t)));
+    *((int32_t*) ARG_ECX) = process_create_user_process(*req);
+}
+
+static void sys_ps(struct CPURegister *regs) {
+    struct ProcessInfo *user_buffer = (struct ProcessInfo*) ARG_EBX;
+    uint32_t max_count = ARG_ECX;
+    REQUIRE_USER(max_count <= PROCESS_COUNT_MAX &&
+                 user_buffer_valid(ARG_EBX, max_count * sizeof(struct ProcessInfo)));
+
+    uint32_t count = 0;
+    for (int i = 0; i < PROCESS_COUNT_MAX && count < max_count; i++) {
+        if (_process_list[i].metadata.state != PROCESS_STATE_TERMINATED &&
+            _process_list[i].metadata.pid != 0) {
+            user_buffer[count].pid = _process_list[i].metadata.pid;
+            memcpy(user_buffer[count].name, _process_list[i].metadata.name, PROCESS_NAME_LENGTH_MAX);
+            user_buffer[count].state = _process_list[i].metadata.state;
+            count++;
+        }
+    }
+    if (count < max_count) {
+        user_buffer[count].pid = 0;
+    }
+}
+
+static void sys_kill(struct CPURegister *regs) {
+    struct ProcessControlBlock *self = process_get_current_running_pcb();
+    if (self != NULL && self->metadata.pid == ARG_EBX) {
+        // Killing yourself == exit. Do not touch the result pointer: the
+        // address space it points to is about to be freed.
+        kill_current_process(NULL);
+        return;
+    }
+    REQUIRE_USER(user_buffer_valid(ARG_ECX, sizeof(bool)));
+    *((bool*) ARG_ECX) = process_destroy(ARG_EBX);
+}
+
+static void sys_get_time(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(struct CMOSMessage)));
+    struct CMOSMessage temp_msg;
+    cmos_read(&temp_msg); // Baca dari hardware (Kernel Mode)
+    *((struct CMOSMessage*) ARG_EBX) = temp_msg;
+}
+
+static void sys_puts_at(struct CPURegister *regs) {
+    // Clipped to the screen by framebuffer_puts_at
+    REQUIRE_USER(user_string_valid((const char*) ARG_EBX, FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT));
+    framebuffer_puts_at((uint8_t) ARG_ECX, (uint8_t) ARG_EDX, (const char*) ARG_EBX, 0xF, 0);
+}
+
+static void sys_wait(struct CPURegister *regs) {
+    while (true) {
+        struct ProcessControlBlock *pcb = process_get(ARG_EBX);
+        if (pcb == NULL || pcb->metadata.state == PROCESS_STATE_TERMINATED) {
+            break;
+        }
+        scheduler_switch_to_next_process();
+    }
+}
+
+static void sys_beep(struct CPURegister *regs) {
+    (void) regs;
+    speaker_tone(500, 40);
+}
+
+static void sys_shutdown(struct CPURegister *regs) {
+    (void) regs;
+    power_off();
+}
+
+static void sys_framebuffer_write(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 2));
+    framebuffer_write_buffer((uint8_t*) ARG_EBX);
+}
+
+static void sys_tone(struct CPURegister *regs) {
+    speaker_tone(ARG_EBX, ARG_ECX); // frequency 0 = rest
+}
+
+static void sys_uptime_ms(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(uint32_t)));
+    *((uint32_t*) ARG_EBX) = scheduler_get_ticks();
+}
+
+static void sys_sleep_ms(struct CPURegister *regs) {
+    scheduler_sleep_ms(ARG_EBX); // other processes keep running
+}
+
+static void sys_rename(struct CPURegister *regs) {
+    struct EXT2RenameRequest *req = (struct EXT2RenameRequest*) ARG_EBX;
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(struct EXT2RenameRequest)) &&
+                 user_buffer_valid((uint32_t) req->src_name, req->src_name_len) &&
+                 user_buffer_valid((uint32_t) req->dst_name, req->dst_name_len) &&
+                 user_buffer_valid(ARG_ECX, sizeof(int8_t)));
+    *((int8_t*) ARG_ECX) = rename_entry(req->src_parent, req->src_name, req->src_name_len,
+                                        req->dst_parent, req->dst_name, req->dst_name_len);
+}
+
+static void sys_cursor_move(struct CPURegister *regs) {
+    kernel_move_cursor((int32_t) ARG_EBX);
+}
+
+static const SyscallHandler syscall_table[SYSCALL_COUNT] = {
+    [SYSCALL_READ]              = sys_read,
+    [SYSCALL_READ_DIRECTORY]    = sys_read_directory,
+    [SYSCALL_WRITE]             = sys_write,
+    [SYSCALL_DELETE]            = sys_delete,
+    [SYSCALL_GETCHAR]           = sys_getchar,
+    [SYSCALL_PUTCHAR]           = sys_putchar,
+    [SYSCALL_PUTS]              = sys_puts,
+    [SYSCALL_KEYBOARD_ACTIVATE] = sys_keyboard_activate,
+    [SYSCALL_FIND_ENTRY]        = sys_find_entry,
+    [SYSCALL_CLEAR_SCREEN]      = sys_clear_screen,
+    [SYSCALL_EXIT]              = sys_exit,
+    [SYSCALL_EXEC]              = sys_exec,
+    [SYSCALL_PS]                = sys_ps,
+    [SYSCALL_KILL]              = sys_kill,
+    [SYSCALL_GET_TIME]          = sys_get_time,
+    [SYSCALL_PUTS_AT]           = sys_puts_at,
+    [SYSCALL_WAIT]              = sys_wait,
+    [SYSCALL_BEEP]              = sys_beep,
+    [SYSCALL_SHUTDOWN]          = sys_shutdown,
+    [SYSCALL_FRAMEBUFFER_WRITE] = sys_framebuffer_write,
+    [SYSCALL_TONE]              = sys_tone,
+    [SYSCALL_UPTIME_MS]         = sys_uptime_ms,
+    [SYSCALL_SLEEP_MS]          = sys_sleep_ms,
+    [SYSCALL_RENAME]            = sys_rename,
+    [SYSCALL_CURSOR_MOVE]       = sys_cursor_move,
+};
+
 void syscall_handler(struct InterruptFrame frame) {
     uint32_t service = frame.cpu.general.eax;
-    uint32_t ebx = frame.cpu.general.ebx;
-    uint32_t ecx = frame.cpu.general.ecx;
-    uint32_t edx = frame.cpu.general.edx;
-
-    switch (service) {
-        case 0: { // FS read(), on success req->buffer_size = file size
-            struct EXT2DriverRequest *req = (struct EXT2DriverRequest*) ebx;
-            REQUIRE_USER(user_request_valid(req, true) && user_buffer_valid(ecx, sizeof(int8_t)));
-            *((int8_t*) ecx) = read_file_sized(req);
-            break;
-        }
-
-        case 1: { // FS read_directory()
-            struct EXT2DriverRequest *req = (struct EXT2DriverRequest*) ebx;
-            REQUIRE_USER(user_request_valid(req, req->buf != NULL) && user_buffer_valid(ecx, sizeof(int8_t)));
-            *((int8_t*) ecx) = read_directory(req);
-            break;
-        }
-
-        case 2: { // FS write()
-            struct EXT2DriverRequest *req = (struct EXT2DriverRequest*) ebx;
-            REQUIRE_USER(user_request_valid(req, true) && user_buffer_valid(ecx, sizeof(int8_t)));
-            *((int8_t*) ecx) = write(req);
-            break;
-        }
-
-        case 3: { // FS delete()
-            struct EXT2DriverRequest *req = (struct EXT2DriverRequest*) ebx;
-            REQUIRE_USER(user_request_valid(req, false) && user_buffer_valid(ecx, sizeof(int8_t)));
-            *((int8_t*) ecx) = delete(*req);
-            break;
-        }
-
-        case 4: // Keyboard getchar()
-            REQUIRE_USER(user_buffer_valid(ebx, sizeof(char)));
-            get_keyboard_buffer((char*) ebx);
-            break;
-
-        case 5: // Text output putchar(char, color)
-            kernel_putchar((char) ebx, (uint8_t) ecx);
-            break;
-
-        case 6: // Text output puts(str, count, color)
-            REQUIRE_USER(user_buffer_valid(ebx, ecx));
-            kernel_puts((const char*) ebx, ecx, (uint8_t) edx);
-            break;
-
-        case 7: // Activate keyboard input
-            keyboard_state_activate();
-            break;
-
-        case 8: { // FS find_entry (Custom)
-            struct EXT2DriverRequest *req = (struct EXT2DriverRequest*) ebx;
-            REQUIRE_USER(user_request_valid(req, false) && user_buffer_valid(ecx, sizeof(uint32_t)));
-            *((uint32_t*) ecx) = find_entry_in_dir(req->parent_inode, req->name, req->name_len);
-            break;
-        }
-
-        case 9: // Clear screen
-            framebuffer_clear();
-            framebuffer_set_cursor(0, 0);
-            break;
-
-        case 10: // Exit Process
-            kill_current_process(NULL);
-            break;
-
-        case 11: { // Exec (Spawn Process)
-            struct ProcessCreateRequest *req = (struct ProcessCreateRequest*) ebx;
-            REQUIRE_USER(user_exec_request_valid(req) && user_buffer_valid(ecx, sizeof(int32_t)));
-            *((int32_t*) ecx) = process_create_user_process(*req);
-            break;
-        }
-
-        case 12: { // PS (List Process)
-            struct ProcessInfo* user_buffer = (struct ProcessInfo*) ebx;
-            uint32_t max_count = ecx;
-            REQUIRE_USER(max_count <= PROCESS_COUNT_MAX &&
-                         user_buffer_valid(ebx, max_count * sizeof(struct ProcessInfo)));
-            uint32_t count = 0;
-
-            for (int i = 0; i < PROCESS_COUNT_MAX && count < max_count; i++) {
-                if (_process_list[i].metadata.state != PROCESS_STATE_TERMINATED &&
-                    _process_list[i].metadata.pid != 0) {
-
-                    user_buffer[count].pid = _process_list[i].metadata.pid;
-                    memcpy(user_buffer[count].name, _process_list[i].metadata.name, PROCESS_NAME_LENGTH_MAX);
-                    user_buffer[count].state = _process_list[i].metadata.state;
-                    count++;
-                }
-            }
-            if (count < max_count) {
-                user_buffer[count].pid = 0;
-            }
-            break;
-        }
-
-        case 13: { // Kill Process
-            struct ProcessControlBlock *self = process_get_current_running_pcb();
-            if (self != NULL && self->metadata.pid == ebx) {
-                // Killing yourself == exit. Do not touch the result pointer: the
-                // address space it points to is about to be freed.
-                kill_current_process(NULL);
-                break;
-            }
-            REQUIRE_USER(user_buffer_valid(ecx, sizeof(bool)));
-            *((bool*) ecx) = process_destroy(ebx);
-            break;
-        }
-
-        case 14: { // Get Time (CMOS)
-            REQUIRE_USER(user_buffer_valid(ebx, sizeof(struct CMOSMessage)));
-            struct CMOSMessage temp_msg;
-            cmos_read(&temp_msg); // Baca dari hardware (Kernel Mode)
-            *((struct CMOSMessage*) ebx) = temp_msg;
-            break;
-        }
-
-        case 15: { // Put String At (row ecx, col edx), clipped to the screen
-            REQUIRE_USER(user_string_valid((const char*) ebx, FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT));
-            framebuffer_puts_at((uint8_t) ecx, (uint8_t) edx, (const char*) ebx, 0xF, 0);
-            break;
-        }
-
-        case 16: { // Wait for Process (Syscall Wait)
-            uint32_t pid = ebx;
-            while (true) {
-                struct ProcessControlBlock *pcb = process_get(pid);
-                if (pcb == NULL || pcb->metadata.state == PROCESS_STATE_TERMINATED) {
-                    break;
-                }
-                scheduler_switch_to_next_process();
-            }
-            break;
-        }
-
-        case 17: // Syscall BEEP (Speaker)
-            speaker_tone(500, 40);
-            break;
-
-        case 18: // Syscall Shutdown
-            power_off();
-            break;
-
-        case 19: // Syscall Direct Screen Write (Frame Buffer Update)
-            REQUIRE_USER(user_buffer_valid(ebx, FRAMEBUFFER_WIDTH * FRAMEBUFFER_HEIGHT * 2));
-            framebuffer_write_buffer((uint8_t*) ebx);
-            break;
-
-        case 20: // Syscall Tone (frequency ebx Hz, duration ecx ms). Frequency 0 = rest
-            speaker_tone(ebx, ecx);
-            break;
-
-        case 21: // Get uptime in ms (timer ticks) into *ebx
-            REQUIRE_USER(user_buffer_valid(ebx, sizeof(uint32_t)));
-            *((uint32_t*) ebx) = scheduler_get_ticks();
-            break;
-
-        case 22: // Sleep ebx ms (other processes keep running)
-            scheduler_sleep_ms(ebx);
-            break;
-
-        default:
-            break;
-
+    if (service < SYSCALL_COUNT && syscall_table[service] != NULL) {
+        syscall_table[service](&frame.cpu);
     }
+    // Unknown syscall numbers are ignored
 }
