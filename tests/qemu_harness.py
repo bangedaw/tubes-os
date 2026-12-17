@@ -12,6 +12,7 @@ Example:
     print(h.screen())
     h.close()
 """
+import atexit
 import os
 import re
 import subprocess
@@ -43,6 +44,8 @@ class TapOS:
         ]
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, bufsize=1)
+        # Never leave QEMU running (and holding the disk image lock) if a test crashes
+        atexit.register(self.close)
         os.set_blocking(self.p.stdout.fileno(), False)
         self._read_until_monitor_prompt()
 
@@ -156,11 +159,12 @@ class TapOS:
         return "\n".join(lines[1:-1])
 
     def close(self):
-        try:
-            self.monitor("quit")
-        except Exception:
-            pass
-        self.p.kill()
+        if self.p.poll() is None:
+            try:
+                self.monitor("quit")
+            except Exception:
+                pass
+            self.p.kill()
         self.p.wait()
         try:
             os.unlink(self.serial_path)

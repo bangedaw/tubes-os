@@ -62,12 +62,6 @@ struct ProcessCreateRequest {
     char** argv;
 } __attribute__((packed));
 
-struct ProcessInfo {
-    uint32_t pid;
-    char name[32];
-    uint32_t state;
-};
-
 char cmd_buffer[CMD_BUFFER_SIZE];
 char* argv[MAX_ARGS];
 int argc;
@@ -78,7 +72,10 @@ int path_count = 0;
 
 void puts(const char* str, uint8_t color);
 int32_t syscall_exec(struct ProcessCreateRequest* req);
-void exec_program(char* prog_name, int p_argc, char* p_argv[]);
+void exec_program(char* prog_name, int p_argc, char* p_argv[], bool background);
+void cmd_jobs();
+void cmd_echo();
+void reap_background_jobs();
 
 void load_persistent_path();
 void save_persistent_path();
@@ -105,8 +102,19 @@ void syscall_kill(uint32_t pid) {
     }
 }
 
-void syscall_wait(uint32_t pid) {
-    syscall(SYSCALL_WAIT, pid, 0, 0);
+/**
+ * Wait for a child. pid 0 = any child. flags: WAIT_NOHANG.
+ * @return reaped pid, 0 if none finished yet (WAIT_NOHANG), -1 if no such child
+ */
+int32_t syscall_wait(uint32_t pid, int32_t *exit_code, uint32_t flags) {
+    struct WaitResult result = { .pid = -1, .exit_code = 0 };
+    syscall(SYSCALL_WAIT, pid, (uint32_t) &result, flags);
+    if (exit_code != NULL) *exit_code = result.exit_code;
+    return result.pid;
+}
+
+void syscall_set_foreground(uint32_t pid) {
+    syscall(SYSCALL_SET_FOREGROUND, pid, 0, 0);
 }
 
 void syscall_beep() {
@@ -129,66 +137,187 @@ void init_path() {
 }
 
 // Update fungsi exec untuk mencari di PATH
-void exec_program(char* prog_name, int p_argc, char* p_argv[]) {
+/* ================================ PROGRAMS & JOBS ================================ */
+
+#define MAX_JOBS 8
+
+struct Job {
+    int32_t pid;  // 0 = free slot
+    char name[32];
+};
+
+struct Job jobs[MAX_JOBS];
+int32_t last_exit_code = 0; // exit code of the last program run in the foreground ($?)
+
+/**
+ * Start prog_name: as given (path from root), then in every PATH directory.
+ * @return pid of the new process, or -1 if no executable was found
+ */
+int32_t spawn_program(char* prog_name, int p_argc, char* p_argv[]) {
     struct ProcessCreateRequest req;
     req.argc = p_argc;
     req.argv = p_argv;
 
-    int32_t ret = -1;
-    
     // 1. Coba path langsung
     req.executable_path = prog_name;
-    ret = syscall_exec(&req);
-    
-    if (ret > 0) {
-        syscall_wait(ret);
-        return; 
-    }
+    int32_t pid = syscall_exec(&req);
+    if (pid > 0) return pid;
 
     // 2. Jika tidak ada slash, cari di PATH
-    bool has_slash = false;
-    for(size_t i = 0; i < strlen(prog_name); i++) {
-        if(prog_name[i] == '/') {
-            has_slash = true;
-        }
+    for (size_t i = 0; i < strlen(prog_name); i++) {
+        if (prog_name[i] == '/') return -1;
     }
 
-    if (!has_slash) {
-        char tmp_path[128];
-        for (int i = 0; i < path_count; i++) {
-            size_t dir_len = strlen(path_dirs[i]);
-            if (dir_len == 0 || dir_len + 1 + strlen(prog_name) >= sizeof(tmp_path)) continue;
+    char tmp_path[128];
+    for (int i = 0; i < path_count; i++) {
+        size_t dir_len = strlen(path_dirs[i]);
+        if (dir_len == 0 || dir_len + 1 + strlen(prog_name) >= sizeof(tmp_path)) continue;
 
-            memset(tmp_path, 0, 128);
-            strcpy(tmp_path, path_dirs[i]);
+        memset(tmp_path, 0, sizeof(tmp_path));
+        strcpy(tmp_path, path_dirs[i]);
+        if (path_dirs[i][dir_len - 1] != '/') {
+            strcat(tmp_path, "/");
+        }
+        strcat(tmp_path, prog_name);
 
-            if (path_dirs[i][dir_len - 1] != '/') {
-                strcat(tmp_path, "/");
-            }
-            strcat(tmp_path, prog_name);
-            
-            req.executable_path = tmp_path;
-            ret = syscall_exec(&req);
-            
-            if (ret > 0) {
-                syscall_wait(ret);
-                return;
+        req.executable_path = tmp_path;
+        pid = syscall_exec(&req);
+        if (pid > 0) return pid;
+    }
+    return -1;
+}
+
+void print_number(int32_t value, uint8_t color) {
+    char buf[12];
+    int i = 11;
+    bool negative = value < 0;
+    uint32_t v = negative ? (uint32_t) -value : (uint32_t) value;
+    buf[i] = '\0';
+    do { buf[--i] = '0' + v % 10; v /= 10; } while (v > 0);
+    if (negative) buf[--i] = '-';
+    puts(&buf[i], color);
+}
+
+bool job_add(int32_t pid, const char *name) {
+    for (int i = 0; i < MAX_JOBS; i++) {
+        if (jobs[i].pid != 0) continue;
+        jobs[i].pid = pid;
+        memset(jobs[i].name, 0, sizeof(jobs[i].name));
+        memcpy(jobs[i].name, name, strlen(name) < 31 ? strlen(name) : 31);
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Run a program. In the foreground the shell makes it the Ctrl+C target and
+ * sleeps in wait() until it exits; in the background it is registered as a job.
+ */
+void exec_program(char* prog_name, int p_argc, char* p_argv[], bool background) {
+    int32_t pid = spawn_program(prog_name, p_argc, p_argv);
+    if (pid <= 0) {
+        puts("Command not found: ", ERROR_COLOR);
+        puts(prog_name, ERROR_COLOR);
+        puts("\n", ERROR_COLOR);
+        last_exit_code = 127;
+        return;
+    }
+
+    if (background) {
+        job_add(pid, prog_name);
+        puts("[", OUTPUT_COLOR);
+        print_number(pid, OUTPUT_COLOR);
+        puts("] ", OUTPUT_COLOR);
+        puts(prog_name, OUTPUT_COLOR);
+        puts(" running in background\n", OUTPUT_COLOR);
+        return;
+    }
+
+    syscall_set_foreground(pid); // Ctrl+C now terminates the program, not the shell line
+    int32_t exit_code = 0;
+    syscall_wait(pid, &exit_code, 0);
+    syscall_set_foreground(0);
+
+    last_exit_code = exit_code;
+    if (exit_code == 130) {
+        puts("^C\n", ERROR_COLOR);
+    } else if (exit_code == 137) {
+        puts("Killed\n", ERROR_COLOR);
+    }
+}
+
+/**
+ * Collect background jobs that have finished (without blocking) and report them,
+ * like bash does before printing the prompt. Without this they would stay zombies.
+ */
+void reap_background_jobs() {
+    int32_t exit_code;
+    int32_t pid;
+    while ((pid = syscall_wait(0, &exit_code, WAIT_NOHANG)) > 0) {
+        const char *name = "?";
+        for (int i = 0; i < MAX_JOBS; i++) {
+            if (jobs[i].pid == pid) {
+                name = jobs[i].name;
+                jobs[i].pid = 0;
+                break;
             }
         }
+        puts("[", HEADER_COLOR);
+        print_number(pid, HEADER_COLOR);
+        puts("] ", HEADER_COLOR);
+        if (exit_code == 0) {
+            puts("Done     ", HEADER_COLOR);
+        } else if (exit_code == 137) {
+            puts("Killed   ", HEADER_COLOR);
+        } else {
+            puts("Exit ", HEADER_COLOR);
+            print_number(exit_code, HEADER_COLOR);
+            puts("   ", HEADER_COLOR);
+        }
+        puts(name, HEADER_COLOR);
+        puts("\n", HEADER_COLOR);
     }
-    
-    puts("Command not found: ", ERROR_COLOR);
-    puts(prog_name, ERROR_COLOR);
-    puts("\n", ERROR_COLOR);
+}
+
+void cmd_jobs() {
+    reap_background_jobs(); // report finished jobs first, then list what still runs
+    bool any = false;
+    for (int i = 0; i < MAX_JOBS; i++) {
+        if (jobs[i].pid == 0) continue;
+        any = true;
+        puts("[", OUTPUT_COLOR);
+        print_number(jobs[i].pid, OUTPUT_COLOR);
+        puts("] Running  ", OUTPUT_COLOR);
+        puts(jobs[i].name, OUTPUT_COLOR);
+        puts("\n", OUTPUT_COLOR);
+    }
+    if (!any) puts("No background jobs.\n", OUTPUT_COLOR);
+}
+
+// echo: print the arguments; "$?" was already replaced by parse_command
+void cmd_echo() {
+    for (int i = 1; i < argc; i++) {
+        puts(argv[i], OUTPUT_COLOR);
+        if (i + 1 < argc) puts(" ", OUTPUT_COLOR);
+    }
+    puts("\n", OUTPUT_COLOR);
 }
 
 void puts(const char* str, uint8_t color) {
     syscall(SYSCALL_PUTS, (uint32_t)str, strlen(str), (uint32_t)color);
 }
 
+// Non-blocking: 0 if no key is waiting (used to poll for 'q' during animations)
 char getchar() {
     char c = 0;
     syscall(SYSCALL_GETCHAR, (uint32_t)&c, 0, 0);
+    return c;
+}
+
+// Blocking: the shell sleeps (no CPU used) until a key is pressed
+char getchar_blocking() {
+    char c = 0;
+    syscall(SYSCALL_GETCHAR, (uint32_t)&c, GETCHAR_BLOCKING, 0);
     return c;
 }
 
@@ -368,7 +497,7 @@ void find_recursive(uint32_t current_inode, char* current_path, char* target_nam
 const char* BUILTIN_CMDS[] = {
     "ls", "cd", "cat", "mkdir", "rm", "cp", "mv", "find", "grep",
     "clear", "ps", "clock", "kill", "exec", "export", "shutdown",
-    "help", "badapple", "donut", "sh", "music", "game"
+    "help", "badapple", "donut", "sh", "music", "game", "jobs", "echo"
 };
 
 // Computed from the array so adding a command can never desync the count again
@@ -520,12 +649,8 @@ void read_command() {
     memset(cmd_buffer, 0, CMD_BUFFER_SIZE);
 
     while (len < CMD_BUFFER_SIZE - 1) {
-        c = getchar();
-        if (c == 0) {
-            // Nothing typed: give the CPU away instead of spinning
-            syscall_sleep(5);
-            continue;
-        }
+        c = getchar_blocking();
+        if (c == 0) continue;
 
         if (c == '\n') {
             cursor_move(len - pos); // output must start below the whole line
@@ -592,13 +717,31 @@ void read_command() {
     syscall(SYSCALL_PUTCHAR, (uint32_t)'\n', OUTPUT_COLOR, 0);
 }
 
+bool background_requested = false; // command line ended with '&'
+char exit_code_text[12];          // "$?" expands to this
+
 void parse_command() {
     argc = 0;
+    background_requested = false;
     char* token = strtok(cmd_buffer, " ");
     while (token != NULL && argc < MAX_ARGS) {
         argv[argc] = token;
         argc++;
         token = strtok(NULL, " ");
+    }
+
+    if (argc > 0 && !strcmp(argv[argc - 1], "&")) {
+        background_requested = true;
+        argc--;
+    }
+
+    // "$?" -> exit code of the last foreground program
+    int32_t code = last_exit_code;
+    int i = 11;
+    exit_code_text[i] = '\0';
+    do { exit_code_text[--i] = '0' + code % 10; code /= 10; } while (code > 0);
+    for (int k = 0; k < argc; k++) {
+        if (!strcmp(argv[k], "$?")) argv[k] = &exit_code_text[i];
     }
 }
 
@@ -675,19 +818,15 @@ void eval_command() {
         cmd_ps();
     }
     else if (!strcmp(argv[0], "clock")) {
+        // The clock always runs in the background (it never exits by itself)
         char* clock_argv[] = {"clock"};
-        struct ProcessCreateRequest req = {
-            .executable_path = "clock",
-            .argc = 1,
-            .argv = clock_argv
-        };
-        int32_t pid = syscall_exec(&req);
-        
-        if (pid > 0) {
-            puts("Clock started.\n", OUTPUT_COLOR);
-        } else {
-            puts("Failed to start clock.\n", ERROR_COLOR);
-        }
+        exec_program("clock", 1, clock_argv, true);
+    }
+    else if (!strcmp(argv[0], "jobs")) {
+        cmd_jobs();
+    }
+    else if (!strcmp(argv[0], "echo")) {
+        cmd_echo();
     }
     else if (!strcmp(argv[0], "kill")) {
         uint32_t pid = 0;
@@ -704,7 +843,7 @@ void eval_command() {
     }
     else if (!strcmp(argv[0], "exec")) {
         if (argc >= 2) {
-             exec_program(argv[1], argc - 1, &argv[1]);
+             exec_program(argv[1], argc - 1, &argv[1], background_requested);
         } else {
             puts("Usage: exec <program> [args...]\n", ERROR_COLOR);
         }
@@ -717,19 +856,8 @@ void eval_command() {
     }
     else if (!strcmp(argv[0], "donut")) {
         char* donut_argv[] = {"donut"};
-        struct ProcessCreateRequest req = {
-            .executable_path = "donut",
-            .argc = 1,
-            .argv = donut_argv
-        };
-        int32_t pid = syscall_exec(&req);
-        
-        if (pid > 0) {
-            syscall_wait(pid);
-            print_logo();
-        } else {
-            puts("Failed to start donut.\n", ERROR_COLOR);
-        }
+        exec_program("donut", 1, donut_argv, false);
+        cmd_clear(); // donut draws over the whole screen (also when stopped with Ctrl+C)
     }
     else if (!strcmp(argv[0], "sh")) {
         if (argc >= 2) {
@@ -745,7 +873,7 @@ void eval_command() {
         cmd_music();
     }
     else if (!strcmp(argv[0], "game")) {
-        exec_program("game", argc, argv);
+        exec_program("game", argc, argv, background_requested);
     }
     else if (!strcmp(argv[0], "shutdown")) {
         cmd_shutdown();
@@ -753,7 +881,7 @@ void eval_command() {
     else {
         // Not a builtin: try to run it as a program (direct path, then PATH),
         // so "hello a b" works like "exec hello a b"
-        exec_program(argv[0], argc, argv);
+        exec_program(argv[0], argc, argv, background_requested);
     }
 }
 
@@ -786,6 +914,8 @@ int main(void) {
     cmd_clear();
 
     while (true) {
+        reap_background_jobs();
+
         // UI Prompt Warna-warni
         puts(PROMPT_STR, PROMPT_COLOR);
         puts(":", SEPARATOR_COLOR);
@@ -814,18 +944,18 @@ void cmd_help() {
     puts("  grep <pat> <f>  - Search text in file\n", OUTPUT_COLOR);
     
     puts("\nSystem:\n", DIR_COLOR);
-    puts("  ps              - List processes\n", OUTPUT_COLOR);
+    puts("  ps, jobs        - Processes / background jobs\n", OUTPUT_COLOR);
     puts("  kill <pid>      - Kill process\n", OUTPUT_COLOR);
-    puts("  [exec] <prog>   - Execute program (searches PATH)\n", OUTPUT_COLOR);
+    puts("  <prog> [args] [&] - Run program (&: background)\n", OUTPUT_COLOR);
     puts("  export          - Manage PATH (add/rm/list)\n", OUTPUT_COLOR);
     puts("  sh <file>       - Run shell script\n", OUTPUT_COLOR);
-    puts("  clear           - Clear screen\n", OUTPUT_COLOR);
+    puts("  clear, echo     - Clear screen / print ($? = exit code)\n", OUTPUT_COLOR);
     puts("  shutdown        - Turn off system\n", OUTPUT_COLOR);
     
     puts("\nSpecial:\n", DIR_COLOR);
     puts("  badapple, donut - Play animation (q to quit)\n", OUTPUT_COLOR);
     puts("  music, game     - Imperial March / guess number\n", OUTPUT_COLOR);
-    puts("Keys: Up/Down history, Tab complete, Ctrl+C cancel\n", 0x08);
+    puts("Keys: Up/Down history, Tab complete, Ctrl+C stop/cancel\n", 0x08);
 }
 
 void cmd_sh(char* path) {
@@ -1470,63 +1600,41 @@ void cmd_clear() {
     print_logo();
 }
 
+void print_padded_number(uint32_t value, int width, uint8_t color) {
+    char buf[12];
+    int i = 11;
+    buf[i] = '\0';
+    do { buf[--i] = '0' + value % 10; value /= 10; } while (value > 0);
+    puts(&buf[i], color);
+    for (int pad = 11 - i; pad < width; pad++) puts(" ", color);
+}
+
 void cmd_ps() {
     struct ProcessInfo procs[16];
     memset(procs, 0, sizeof(procs));
     syscall_ps(procs, 16);
 
-    puts("PID  | State      | Name\n", HEADER_COLOR);
-    puts("-----|------------|----------------\n", 0x08);
+    puts("PID  | PPID | State    | Name\n", HEADER_COLOR);
+    puts("-----|------|----------|----------------\n", 0x08);
 
-    for (int i = 0; i < 16; i++) {
-        if (procs[i].pid == 0) {
-            continue;
-        }
-        
-        // Print PID
-        char pid_str[16];
-        int temp = procs[i].pid;
-        int idx = 0;
-
-        if (temp == 0) {
-            pid_str[idx++] = '0';
-        }
-
-        while (temp > 0) {
-            pid_str[idx++] = (temp % 10) + '0';
-            temp /= 10;
-        }
-
-        for (int j = 0; j < idx / 2; j++) {
-            char t = pid_str[j];
-            pid_str[j] = pid_str[idx - 1 - j];
-            pid_str[idx - 1 - j] = t;
-        }
-        
-        pid_str[idx] = '\0';
-        puts(pid_str, OUTPUT_COLOR);
-
-        if (procs[i].pid < 10) {
-            puts("    | ", OUTPUT_COLOR);
+    for (int i = 0; i < 16 && procs[i].pid != 0; i++) {
+        print_padded_number(procs[i].pid, 4, OUTPUT_COLOR);
+        puts(" | ", OUTPUT_COLOR);
+        if (procs[i].parent_pid == 0) {
+            puts("-   ", OUTPUT_COLOR);
         } else {
-            puts("   | ", OUTPUT_COLOR);
+            print_padded_number(procs[i].parent_pid, 4, OUTPUT_COLOR);
         }
+        puts(" | ", OUTPUT_COLOR);
 
         switch (procs[i].state) {
-            case 0:
-                puts("READY      | ", OUTPUT_COLOR);
-                break;
-            case 1:
-                puts("RUNNING    | ", 0x0A);
-                break;
-            case 2:
-                puts("BLOCKED    | ", ERROR_COLOR);
-                break;
-            default:
-                puts("UNKNOWN    | ", ERROR_COLOR);
-                break;
+            case 0:  puts("READY    | ", OUTPUT_COLOR); break;
+            case 1:  puts("RUNNING  | ", 0x0A); break;
+            case 2:  puts("SLEEPING | ", 0x08); break; // BLOCKED: waiting for time / key / child
+            case 4:  puts("ZOMBIE   | ", ERROR_COLOR); break;
+            default: puts("UNKNOWN  | ", ERROR_COLOR); break;
         }
-        
+
         puts(procs[i].name, OUTPUT_COLOR);
         puts("\n", OUTPUT_COLOR);
     }

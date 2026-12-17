@@ -16,10 +16,9 @@ void get_input(char *buf, int max) {
     int i = 0;
     while (i < max - 1) {
         char c = 0;
-        syscall(SYSCALL_GETCHAR, (uint32_t)&c, 0, 0);
-        if (c == 0) {
-            syscall(SYSCALL_SLEEP_MS, 5, 0, 0); // belum ada input: sleep sebentar, jangan busy-loop
-        } else {
+        // Blocking: tidur sampai ada tombol ditekan (tidak memakai CPU)
+        syscall(SYSCALL_GETCHAR, (uint32_t)&c, GETCHAR_BLOCKING, 0);
+        if (c != 0) {
             if (c == '\n') break;
             if (c == '\b') {
                 if (i > 0) {

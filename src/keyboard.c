@@ -102,6 +102,10 @@ void keyboard_isr(void) {
                     bool is_letter = (ascii >= 'a' && ascii <= 'z') || (ascii >= 'A' && ascii <= 'Z');
                     if (is_letter && keyboard_state.ctrl_pressed) {
                         ascii &= 0x1F; // Ctrl+A..Z -> 0x01..0x1A (Ctrl+C = 0x03)
+                        if (ascii == KEY_CTRL_C && keyboard_state.intercept_ctrl_c) {
+                            keyboard_state.ctrl_c_pending = true; // delivered as a signal
+                            break;
+                        }
                     } else if (is_letter && keyboard_state.capslock_on) {
                         ascii ^= 0x20; // Caps Lock inverts letter case (Shift+Caps = lower)
                     }
@@ -118,6 +122,21 @@ void keyboard_state_activate(void) {
 
 void keyboard_state_deactivate(void) {
     keyboard_state.keyboard_input_on = false;
+}
+
+bool keyboard_has_input(void) {
+    return keyboard_state.read_index != keyboard_state.write_index;
+}
+
+void keyboard_set_ctrl_c_intercept(bool enable) {
+    keyboard_state.intercept_ctrl_c = enable;
+    if (!enable) keyboard_state.ctrl_c_pending = false;
+}
+
+bool keyboard_take_ctrl_c(void) {
+    bool pending = keyboard_state.ctrl_c_pending;
+    keyboard_state.ctrl_c_pending = false;
+    return pending;
 }
 
 void get_keyboard_buffer(char *buf) {

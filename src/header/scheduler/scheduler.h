@@ -44,10 +44,21 @@ void scheduler_timer_tick(void);
 uint32_t scheduler_get_ticks(void);
 
 /**
- * Tunggu minimal `ms` milidetik tanpa busy-loop. CPU di-halt sampai interrupt
- * berikutnya sehingga proses lain tetap dijadwalkan oleh timer.
- * Hanya boleh dipanggil setelah scheduler_init() (timer aktif).
+ * Proses saat ini tidur minimal `ms` milidetik (status BLOCKED, tidak dijadwalkan
+ * sama sekali sampai waktunya). Hanya dari konteks syscall setelah scheduler_init().
  */
 void scheduler_sleep_ms(uint32_t ms);
+
+/**
+ * Tandai proses saat ini BLOCKED dengan alasan `reason` lalu jalankan proses lain.
+ * Kembali setelah proses ini dibangunkan dan mendapat CPU lagi.
+ * Field pendukung (block_wake_tick / block_wait_pid) harus sudah diisi caller.
+ */
+void scheduler_block_current(PROCESS_BLOCK_REASON reason);
+
+/**
+ * @return PCB proses yang terakhir dijadwalkan (bisa BLOCKED saat CPU idle), NULL sebelum boot selesai
+ */
+struct ProcessControlBlock* scheduler_get_current_pcb(void);
 
 #endif

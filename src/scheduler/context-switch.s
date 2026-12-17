@@ -47,21 +47,23 @@ process_context_switch:
     mov ecx, [edx + 52]
     mov cr3, ecx        ; PENTING: Ini mengganti Virtual Address Space!
 
-    ; 2. Restore EFLAGS
-    mov ecx, [edx + 40]
-    push ecx
-    popfd
-
-    ; 3. Restore General Purpose Registers
+    ; 2. Restore General Purpose Registers
     mov edi, [edx + 0]
     mov esi, [edx + 4]
     mov ebp, [edx + 8]
     mov ebx, [edx + 16]
     ; EAX, ECX, EDX belakangan
 
-    ; 4. Restore Stack Pointer (ESP)
-    mov esp, [edx + 12] 
-    
+    ; 3. Restore Stack Pointer (ESP)
+    mov esp, [edx + 12]
+
+    ; 4. Restore EFLAGS HANYA setelah stack sudah pindah. Dulu popfd dilakukan
+    ;    sebelum 'mov esp': untuk proses baru (IF=1) sebuah IRQ bisa masuk di antara
+    ;    keduanya, saat CR3 & current_process sudah milik proses baru tetapi ESP masih
+    ;    stack proses lama -> scheduler bersarang menyimpan konteks yang rusak -> panic.
+    push dword [edx + 40]
+    popfd
+
     ; 5. Siapkan EIP untuk 'ret'
     ; Kita push EIP target ke stack, lalu lakukan ret.
     mov ecx, [edx + 32]

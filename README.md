@@ -92,7 +92,8 @@ Berikut adalah daftar fitur yang telah diimplementasikan dalam tapOS:
 * **Interrupt Handling**: Penanganan interupsi keyboard, timer, dan syscall.
 * **Exception Isolation**: *Page fault*, *division by zero*, GPF, dll. dari program user hanya mematikan proses tersebut (dengan pesan), bukan seluruh OS. Exception di kernel menampilkan *kernel panic* beserta EIP/CR2.
 * **Paging**: Manajemen memori virtual untuk isolasi alamat memori kernel dan user. Page directory diambil dari *pool* statis di kernel (4 KiB per proses, bukan 1 frame 4 MiB).
-* **Scheduler**: Penjadwalan proses (*Multitasking*) dengan algoritma Round Robin, plus timer 1000 Hz untuk `sleep` yang tidak *busy-wait*.
+* **Scheduler**: Penjadwalan proses (*Multitasking*) dengan algoritma Round Robin dan timer 1000 Hz. Proses yang menunggu (`sleep`, `wait`, input keyboard) berstatus *BLOCKED* dan tidak dijadwalkan sama sekali; jika semua proses tidur, CPU di-`hlt` sampai ada interrupt.
+* **Model Proses ala Unix**: Relasi *parent–child*, *exit code*, proses *zombie* sampai di-`wait` oleh parent-nya, *orphan*, serta proses *foreground* yang bisa dihentikan dengan Ctrl+C (exit code 130).
 * **System Calls**: Interface penghubung antara user program dan kernel, di-*dispatch* lewat tabel syscall. Nomor syscall didefinisikan sekali di `src/header/stdlib/syscall.h` dan dipakai bersama kernel & semua program user. Setiap pointer dari user divalidasi agar program tidak bisa membuat kernel menulis ke memori kernel.
 * **Serial Console (COM1)**: Seluruh output console dan log kernel (`klog`) juga dikirim ke serial port, sehingga bisa dibaca di terminal host.
 
@@ -130,9 +131,11 @@ Berikut adalah senjata (command) yang bisa kamu gunakan di terminal **tapOS**:
 ### ⚙️ System Operations
 | Command | 📝 Deskripsi |
 | :--- | :--- |
-| `ps` | Menampilkan daftar anggota (proses) yang sedang aktif. |
+| `ps` | Menampilkan daftar anggota (proses) yang sedang aktif beserta PPID dan statusnya (RUNNING / READY / SLEEPING / ZOMBIE). |
+| `jobs` | Menampilkan proses yang berjalan di *background*. |
 | `kill <pid>` | Menghentikan paksa proses pembangkang berdasarkan PID. |
-| `[exec] <prog> [args]` | Menjalankan program eksternal dari disk (dicari di `PATH`). `exec` boleh dihilangkan. |
+| `[exec] <prog> [args] [&]` | Menjalankan program eksternal dari disk (dicari di `PATH`). `exec` boleh dihilangkan. Akhiri dengan `&` untuk menjalankannya di *background*. |
+| `echo <teks>` | Mencetak teks. `$?` diganti dengan *exit code* program terakhir. |
 | `export list\|add\|rm <dir>` | Mengatur Environment Variable (PATH) agar command lebih fleksibel. Tersimpan di `path.cfg`. |
 | `clear` | Membersihkan layar terminal agar kembali bersih. |
 | `clock` | Menampilkan waktu saat ini (CMOS) di pojok kanan bawah, berjalan di *background*. |
@@ -153,7 +156,7 @@ Berikut adalah senjata (command) yang bisa kamu gunakan di terminal **tapOS**:
 | `↑` / `↓` | Menelusuri *history* perintah (16 terakhir). |
 | `←` / `→` | Menggeser kursor untuk mengedit di tengah baris. |
 | `Tab` | *Autocomplete* nama command / file. |
-| `Ctrl+C` | Membatalkan baris yang sedang diketik. |
+| `Ctrl+C` | Menghentikan program yang sedang berjalan di *foreground*, atau membatalkan baris yang sedang diketik. |
 | `Caps Lock` | Huruf kapital. |
 
 ---

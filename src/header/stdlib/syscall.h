@@ -14,19 +14,19 @@ enum SyscallNumber {
     SYSCALL_READ_DIRECTORY    = 1,  // ebx = struct EXT2DriverRequest*, ecx = int8_t* result. On success req->buffer_size = dir size
     SYSCALL_WRITE             = 2,  // ebx = struct EXT2DriverRequest* (buffer_size 0 = mkdir), ecx = int8_t* result
     SYSCALL_DELETE            = 3,  // ebx = struct EXT2DriverRequest*, ecx = int8_t* result
-    SYSCALL_GETCHAR           = 4,  // ebx = char* (0 if no key pressed)
+    SYSCALL_GETCHAR           = 4,  // ebx = char* (0 if no key pressed), ecx = flags (GETCHAR_BLOCKING)
     SYSCALL_PUTCHAR           = 5,  // ebx = char, ecx = color
     SYSCALL_PUTS              = 6,  // ebx = char*, ecx = length, edx = color
     SYSCALL_KEYBOARD_ACTIVATE = 7,
     SYSCALL_FIND_ENTRY        = 8,  // ebx = struct EXT2DriverRequest* (parent_inode + name), ecx = uint32_t* inode (0 = not found)
     SYSCALL_CLEAR_SCREEN      = 9,
-    SYSCALL_EXIT              = 10,
+    SYSCALL_EXIT              = 10, // ebx = exit code
     SYSCALL_EXEC              = 11, // ebx = struct ProcessCreateRequest*, ecx = int32_t* pid (-1 on failure)
     SYSCALL_PS                = 12, // ebx = struct ProcessInfo[], ecx = max entries
-    SYSCALL_KILL              = 13, // ebx = pid, ecx = bool* success
+    SYSCALL_KILL              = 13, // ebx = pid, ecx = bool* success (exit code 137)
     SYSCALL_GET_TIME          = 14, // ebx = struct CMOSMessage*
     SYSCALL_PUTS_AT           = 15, // ebx = char*, ecx = row, edx = column
-    SYSCALL_WAIT              = 16, // ebx = pid
+    SYSCALL_WAIT              = 16, // ebx = child pid (0 = any child), ecx = struct WaitResult* (may be 0), edx = flags (WAIT_NOHANG)
     SYSCALL_BEEP              = 17,
     SYSCALL_SHUTDOWN          = 18,
     SYSCALL_FRAMEBUFFER_WRITE = 19, // ebx = uint8_t[80 * 25 * 2] (char, attribute)
@@ -35,7 +35,29 @@ enum SyscallNumber {
     SYSCALL_SLEEP_MS          = 22, // ebx = milliseconds
     SYSCALL_RENAME            = 23, // ebx = struct EXT2RenameRequest*, ecx = int8_t* result
     SYSCALL_CURSOR_MOVE       = 24, // ebx = (int32_t) delta, moves the text cursor without erasing
+    SYSCALL_GETPID            = 25, // ebx = uint32_t* pid of the caller
+    SYSCALL_SET_FOREGROUND    = 26, // ebx = pid that receives Ctrl+C (0 = none)
     SYSCALL_COUNT
+};
+
+// SYSCALL_GETCHAR flags
+#define GETCHAR_BLOCKING 0x1 // sleep until a key is pressed instead of returning 0
+
+// SYSCALL_WAIT flags
+#define WAIT_NOHANG 0x1 // do not block: result pid 0 if no child has exited yet
+
+// SYSCALL_WAIT result
+struct WaitResult {
+    int32_t pid;       // reaped child, 0 = none exited yet (WAIT_NOHANG), -1 = no such child
+    int32_t exit_code; // 0..255 from exit(), 130 Ctrl+C, 137 killed, 139 crashed
+};
+
+// SYSCALL_PS entry. state: 0 READY, 1 RUNNING, 2 BLOCKED, 4 ZOMBIE
+struct ProcessInfo {
+    uint32_t pid;
+    uint32_t parent_pid;
+    char     name[32];
+    uint32_t state;
 };
 
 /**
