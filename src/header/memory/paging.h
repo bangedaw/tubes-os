@@ -16,6 +16,11 @@
 
 #define PAGING_DIRECTORY_TABLE_MAX_COUNT 32
 
+// Kernel is mapped at higher half: virtual = physical + KERNEL_VIRTUAL_BASE
+#define KERNEL_VIRTUAL_BASE 0xC0000000u
+#define PAGING_KERNEL_VIRT_TO_PHYS(addr) ((void*) ((uint32_t) (addr) - KERNEL_VIRTUAL_BASE))
+#define PAGING_KERNEL_PHYS_TO_VIRT(addr) ((void*) ((uint32_t) (addr) + KERNEL_VIRTUAL_BASE))
+
 // Operating system page directory, using page size PAGE_FRAME_SIZE (4 MiB)
 extern struct PageDirectory _paging_kernel_page_directory;
 
@@ -102,9 +107,28 @@ void paging_set_page_flags(
     bool write_bit
 );
 
+/**
+ * Take a page directory from the kernel page directory pool. The higher half
+ * (kernel) entries are already copied, user entries are empty.
+ * @return kernel virtual address of the page directory, NULL if the pool is exhausted
+ */
 struct PageDirectory* paging_create_new_page_directory(void);
+
+/**
+ * Return a page directory (kernel virtual address) to the pool.
+ * User page frames must be freed first with paging_free_user_page_frame().
+ */
 bool paging_free_page_directory(struct PageDirectory *page_dir);
+
+/**
+ * @return physical address currently loaded in CR3
+ */
 struct PageDirectory* paging_get_current_page_directory_addr(void);
-void paging_use_page_directory(struct PageDirectory *page_dir_virtual_addr);
+
+/**
+ * Load a page directory into CR3.
+ * @param page_dir_physical_addr physical address of the page directory
+ */
+void paging_use_page_directory(struct PageDirectory *page_dir_physical_addr);
 
 #endif

@@ -34,11 +34,45 @@ static struct KeyboardDriverState keyboard_state = {
 };
 
 
+static void keyboard_buffer_push(char c) {
+    uint16_t next_write_index = (keyboard_state.write_index + 1) % KEYBOARD_BUFFER_SIZE;
+    if (next_write_index != keyboard_state.read_index) {
+        keyboard_state.buffer[keyboard_state.write_index] = c;
+        keyboard_state.write_index = next_write_index;
+    }
+}
+
+static void keyboard_handle_extended(uint8_t scancode) {
+    switch (scancode) {
+        case SCANCODE_CTRL_PRESSED:  keyboard_state.ctrl_pressed = true;  break; // right ctrl
+        case SCANCODE_CTRL_RELEASED: keyboard_state.ctrl_pressed = false; break;
+        case SCANCODE_EXT_ARROW_UP:    keyboard_buffer_push(KEY_ARROW_UP);    break;
+        case SCANCODE_EXT_ARROW_DOWN:  keyboard_buffer_push(KEY_ARROW_DOWN);  break;
+        case SCANCODE_EXT_ARROW_LEFT:  keyboard_buffer_push(KEY_ARROW_LEFT);  break;
+        case SCANCODE_EXT_ARROW_RIGHT: keyboard_buffer_push(KEY_ARROW_RIGHT); break;
+        default: break; // other extended keys (home, end, keypad enter, ...) are ignored
+    }
+}
+
 void keyboard_isr(void) {
     uint8_t scancode = in(KEYBOARD_DATA_PORT);
 
+    if (scancode == SCANCODE_EXTENDED_PREFIX) {
+        keyboard_state.extended_scancode = true;
+        return;
+    }
+    if (keyboard_state.extended_scancode) {
+        // Without this, arrow keys were decoded as keypad digits ("up" printed '8')
+        keyboard_state.extended_scancode = false;
+        if (keyboard_state.keyboard_input_on) keyboard_handle_extended(scancode);
+        return;
+    }
+
     if (keyboard_state.keyboard_input_on) {
         switch (scancode) {
+            case SCANCODE_CAPSLOCK:
+                keyboard_state.capslock_on = !keyboard_state.capslock_on;
+                break;
             case SCANCODE_LSHIFT_PRESSED:
                 keyboard_state.lshift_pressed = true;
                 break;
@@ -60,21 +94,18 @@ void keyboard_isr(void) {
             default:
                 // Proses hanya 'make code' (key press), abaikan 'break code' (key release)
                 if (scancode < 0x80) {
-                    char ascii;
-                    if (keyboard_state.lshift_pressed || keyboard_state.rshift_pressed) {
-                        ascii = keyboard_scancode_1_to_ascii_map_shifted[scancode];
-                    } else {
-                        ascii = keyboard_scancode_1_to_ascii_map[scancode];
-                    }
+                    bool shift = keyboard_state.lshift_pressed || keyboard_state.rshift_pressed;
+                    char ascii = shift ? keyboard_scancode_1_to_ascii_map_shifted[scancode]
+                                       : keyboard_scancode_1_to_ascii_map[scancode];
+                    if (ascii == 0) break;
 
-                    if (ascii != 0) {
-                        // Masukkan ke buffer jika karakter valid
-                        uint16_t next_write_index = (keyboard_state.write_index + 1) % KEYBOARD_BUFFER_SIZE;
-                        if (next_write_index != keyboard_state.read_index) {
-                            keyboard_state.buffer[keyboard_state.write_index] = ascii;
-                            keyboard_state.write_index = next_write_index;
-                        }
+                    bool is_letter = (ascii >= 'a' && ascii <= 'z') || (ascii >= 'A' && ascii <= 'Z');
+                    if (is_letter && keyboard_state.ctrl_pressed) {
+                        ascii &= 0x1F; // Ctrl+A..Z -> 0x01..0x1A (Ctrl+C = 0x03)
+                    } else if (is_letter && keyboard_state.capslock_on) {
+                        ascii ^= 0x20; // Caps Lock inverts letter case (Shift+Caps = lower)
                     }
+                    keyboard_buffer_push(ascii);
                 }
                 break;
         }

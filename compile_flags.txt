@@ -1,0 +1,6 @@
+-m32
+-ffreestanding
+-nostdlib
+-Isrc
+-std=gnu11
+-xc

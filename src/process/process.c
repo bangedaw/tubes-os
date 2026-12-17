@@ -6,115 +6,144 @@
 #include "header/kernel-entrypoint.h"
 #include "header/scheduler/scheduler.h"
 
+#define PROCESS_ARG_COUNT_MAX  16
+#define PROCESS_ARG_LENGTH_MAX 64
+#define PROCESS_PATH_LENGTH_MAX 128
+
 struct ProcessControlBlock _process_list[PROCESS_COUNT_MAX];
 __attribute__((aligned(16))) uint8_t process_kernel_stacks[PROCESS_COUNT_MAX][KERNEL_PROCESS_STACK_SIZE];
 
 extern struct PageDirectory _paging_kernel_page_directory;
-extern int8_t read(struct EXT2DriverRequest request);
 
-#define KERNEL_VIRTUAL_BASE 0xC0000000
+/*
+ * Scratch buffers used while creating a process. Process creation never yields
+ * the CPU (syscalls run with interrupts disabled), so static buffers are safe and
+ * keep the 8 KiB per-process kernel stack small.
+ */
+static char k_exec_path[PROCESS_PATH_LENGTH_MAX];
+static char k_argv_buf[PROCESS_ARG_COUNT_MAX][PROCESS_ARG_LENGTH_MAX];
 
-static uint32_t get_kernel_pd_phys_addr() {
-    return (uint32_t)&_paging_kernel_page_directory - KERNEL_VIRTUAL_BASE;
+/**
+ * Resolve an executable path relative to the root directory.
+ * "shell" -> (parent 1, "shell"), "/bin/tools/hello" -> (inode of /bin/tools, "hello")
+ * @return false if an intermediate directory does not exist or the name is empty
+ */
+static bool resolve_executable_path(const char *path, uint32_t *parent_inode,
+                                    const char **name, uint8_t *name_len) {
+    uint32_t parent = 1; // root
+    const char *p = path;
+
+    while (true) {
+        while (*p == '/') p++;
+        const char *segment = p;
+        while (*p != '\0' && *p != '/') p++;
+        uint32_t len = p - segment;
+
+        const char *rest = p;
+        while (*rest == '/') rest++;
+
+        if (*rest == '\0') {
+            // Last component: this is the file name
+            if (len == 0 || len > 255) return false;
+            *parent_inode = parent;
+            *name = segment;
+            *name_len = (uint8_t) len;
+            return true;
+        }
+
+        uint32_t next = find_entry_in_dir(parent, segment, (uint8_t) len);
+        if (next == 0) return false;
+        parent = next;
+    }
 }
 
 int32_t process_create_user_process(struct ProcessCreateRequest request) {
     int32_t slot = -1;
     for (int i = 0; i < PROCESS_COUNT_MAX; i++) {
-        if (_process_list[i].metadata.state == PROCESS_STATE_TERMINATED || 
+        if (_process_list[i].metadata.state == PROCESS_STATE_TERMINATED ||
             _process_list[i].metadata.pid == 0) {
             slot = i;
             break;
         }
     }
     if (slot == -1) return -1;
-
-    struct PageDirectory *caller_pd = paging_get_current_page_directory_addr();
-    
-    // 1. Copy Argumen ke Buffer Kernel
-    char k_argv_buf[16][64]; 
-    int k_argc = request.argc;
-    if (k_argc > 16) k_argc = 16;
-
     if (request.executable_path == NULL) return -1;
 
-    char k_exec_name[64];
-    memset(k_exec_name, 0, 64);
-    int nlen = strlen(request.executable_path);
-    if(nlen > 63) nlen = 63;
-    memcpy(k_exec_name, request.executable_path, nlen);
+    // 1. Copy path & arguments into kernel buffers while the caller's address space is active
+    memset(k_exec_path, 0, sizeof(k_exec_path));
+    uint32_t path_len = strlen(request.executable_path);
+    if (path_len >= PROCESS_PATH_LENGTH_MAX) return -1;
+    memcpy(k_exec_path, request.executable_path, path_len);
 
-    for (int i = 0; i < k_argc; i++) {
-        memset(k_argv_buf[i], 0, 64);
-        if (request.argv[i] != NULL) {
-            int len = strlen(request.argv[i]);
-            if (len > 63) len = 63;
+    uint32_t k_argc = request.argc;
+    if (k_argc > PROCESS_ARG_COUNT_MAX) k_argc = PROCESS_ARG_COUNT_MAX;
+    for (uint32_t i = 0; i < k_argc; i++) {
+        memset(k_argv_buf[i], 0, PROCESS_ARG_LENGTH_MAX);
+        if (request.argv != NULL && request.argv[i] != NULL) {
+            uint32_t len = strlen(request.argv[i]);
+            if (len >= PROCESS_ARG_LENGTH_MAX) len = PROCESS_ARG_LENGTH_MAX - 1;
             memcpy(k_argv_buf[i], request.argv[i], len);
         }
     }
 
-    // 2. Buat Page Directory Baru
-    struct PageDirectory *kernel_pd_phys = (struct PageDirectory*) get_kernel_pd_phys_addr();
-    paging_use_page_directory(kernel_pd_phys);
-
-    struct PageDirectory *new_pd_phys = paging_create_new_page_directory();
-    if (!new_pd_phys) {
-        paging_use_page_directory(caller_pd);
+    // 2. Make sure the executable exists BEFORE allocating any memory
+    uint32_t parent_inode;
+    const char *exec_name;
+    uint8_t exec_name_len;
+    if (!resolve_executable_path(k_exec_path, &parent_inode, &exec_name, &exec_name_len) ||
+        find_entry_in_dir(parent_inode, exec_name, exec_name_len) == 0) {
         return -1;
     }
 
-    PageDirectoryEntry temp_flags = {
-        .present_bit = 1, .write_bit = 1, .use_pagesize_4_mb = 1,
-        .lower_address = ((uint32_t)new_pd_phys >> 22)
-    };
-    PageDirectoryEntry old_entry = _paging_kernel_page_directory.table[0];
-    _paging_kernel_page_directory.table[0] = temp_flags;
-    flush_single_tlb((void*)0);
+    // 3. New address space: page directory from the pool + code & stack frames
+    struct PageDirectory *caller_pd_phys = paging_get_current_page_directory_addr();
+    struct PageDirectory *new_pd = paging_create_new_page_directory();
+    if (new_pd == NULL) return -1;
+    struct PageDirectory *new_pd_phys = PAGING_KERNEL_VIRT_TO_PHYS(new_pd);
 
-    struct PageDirectory *new_pd_virt = (struct PageDirectory*) 0;
-
-    // Alokasi Stack User & Code
-    void* stack_addr = (void*)(0xBFC00000); 
-    if (!paging_allocate_user_page_frame(new_pd_virt, stack_addr) || 
-        !paging_allocate_user_page_frame(new_pd_virt, (void*)0)) {
-        goto cleanup_fail;
+    void *code_addr  = (void*) PROCESS_USER_PROGRAM_BASE;
+    void *stack_addr = (void*) PROCESS_USER_STACK_PAGE;
+    if (!paging_allocate_user_page_frame(new_pd, code_addr)) {
+        goto fail_free_page_directory;
     }
-    paging_set_page_flags(new_pd_virt, stack_addr, true, true);
+    if (!paging_allocate_user_page_frame(new_pd, stack_addr)) {
+        goto fail_free_code_frame;
+    }
 
-    // 3. Load File Executable
-    _paging_kernel_page_directory.table[0] = old_entry;
-    flush_single_tlb((void*)0);
-    
+    // 4. Load the executable into the new address space
     paging_use_page_directory(new_pd_phys);
 
-    struct EXT2DriverRequest read_req = {
-        .buf = (void*)0,
-        .name = k_exec_name,
-        .name_len = strlen(k_exec_name),
-        .parent_inode = 1, // Pastikan root inode benar (biasanya 1 atau 2)
-        .buffer_size = 0x100000
-    };
-    
-    if (read(read_req) != 0) {
-        paging_use_page_directory(kernel_pd_phys);
-        goto cleanup_fail;
-    }
-    
-    // 4. Inject Argumen ke User Stack
-    uint32_t esp = 0xC0000000;
-    uint32_t argv_ptrs[16];
+    // Page frames are recycled: clear the program area so .bss starts zeroed and
+    // nothing from the previous owner of this frame leaks into the new process.
+    memset(code_addr, 0, PROCESS_USER_PROGRAM_MAX_SIZE);
 
-    for (int i = k_argc - 1; i >= 0; i--) {
-        int len = strlen(k_argv_buf[i]) + 1;
+    struct EXT2DriverRequest read_req = {
+        .buf          = code_addr,
+        .name         = (char*) exec_name,
+        .name_len     = exec_name_len,
+        .parent_inode = parent_inode,
+        .buffer_size  = PROCESS_USER_PROGRAM_MAX_SIZE
+    };
+    if (read(read_req) != 0) {
+        paging_use_page_directory(caller_pd_phys);
+        goto fail_free_stack_frame;
+    }
+
+    // 5. Inject argc / argv onto the user stack
+    uint32_t esp = PROCESS_USER_STACK_TOP;
+    uint32_t argv_ptrs[PROCESS_ARG_COUNT_MAX];
+
+    for (int i = (int) k_argc - 1; i >= 0; i--) {
+        uint32_t len = strlen(k_argv_buf[i]) + 1;
         esp -= len;
         memcpy((void*)esp, k_argv_buf[i], len);
         argv_ptrs[i] = esp;
     }
-    
-    esp -= (esp % 4); // Alignment
-    esp -= 4; *(uint32_t*)esp = 0; // Null terminator
 
-    for (int i = k_argc - 1; i >= 0; i--) {
+    esp -= (esp % 4); // Alignment
+    esp -= 4; *(uint32_t*)esp = 0; // argv[argc] = NULL
+
+    for (int i = (int) k_argc - 1; i >= 0; i--) {
         esp -= 4; *(uint32_t*)esp = argv_ptrs[i];
     }
     uint32_t argv_base = esp;
@@ -123,90 +152,79 @@ int32_t process_create_user_process(struct ProcessCreateRequest request) {
     esp -= 4; *(uint32_t*)esp = k_argc;    // argc
     esp -= 4; *(uint32_t*)esp = 0;         // Fake return address
 
-    // 5. Setup PCB
-    paging_use_page_directory(kernel_pd_phys);
+    paging_use_page_directory(caller_pd_phys);
 
+    // 6. Setup PCB
     struct ProcessControlBlock *pcb = &_process_list[slot];
+    memset(pcb, 0, sizeof(struct ProcessControlBlock));
     pcb->metadata.pid = slot + 1;
-    memcpy(pcb->metadata.name, k_exec_name, 32);
+    uint32_t name_copy_len = exec_name_len < PROCESS_NAME_LENGTH_MAX - 1 ? exec_name_len : PROCESS_NAME_LENGTH_MAX - 1;
+    memcpy(pcb->metadata.name, exec_name, name_copy_len);
     pcb->metadata.state = PROCESS_STATE_READY;
-    
+
     pcb->memory.page_frame_used_count = 2;
-    pcb->memory.virtual_addr_used[0] = (void*)0;
+    pcb->memory.virtual_addr_used[0] = code_addr;
     pcb->memory.virtual_addr_used[1] = stack_addr;
 
-    memset(&pcb->context, 0, sizeof(struct Context));
     pcb->context.cs = GDT_KERNEL_CODE_SEGMENT_SELECTOR;
     pcb->context.ss0 = GDT_KERNEL_DATA_SEGMENT_SELECTOR;
-    pcb->context.page_directory_virtual_addr = new_pd_phys;
+    pcb->context.page_directory_phys_addr = new_pd_phys;
     pcb->context.eflags = CPU_EFLAGS_BASE_FLAG | CPU_EFLAGS_FLAG_INTERRUPT_ENABLE;
+    // First context switch "returns" into kernel_execute_user_program, which irets to ring 3
     pcb->context.eip = (uint32_t) kernel_execute_user_program;
-    
-    // --- DISINI PERBAIKAN STACK KERNEL ---
-    uint32_t *kstack = (uint32_t*) (process_kernel_stacks[slot] + KERNEL_PROCESS_STACK_SIZE);
-    
-    // Menyusun stack agar kernel_execute_user_program bisa mengambil argumennya
-    kstack--; *kstack = esp;         // [ESP+8] User Stack Pointer
-    kstack--; *kstack = (uint32_t)0; // [ESP+4] User Entry Point (0x0)
-    kstack--; *kstack = 0;           // [ESP+0] Dummy Return Address
-    
-    pcb->context.esp = (uint32_t) kstack;
-    // -------------------------------------
 
-    paging_use_page_directory(caller_pd);
+    uint32_t *kstack = (uint32_t*) (process_kernel_stacks[slot] + KERNEL_PROCESS_STACK_SIZE);
+    kstack--; *kstack = esp;                       // [ESP+8] User Stack Pointer
+    kstack--; *kstack = PROCESS_USER_PROGRAM_BASE; // [ESP+4] User Entry Point
+    kstack--; *kstack = 0;                         // [ESP+0] Dummy Return Address
+    pcb->context.esp = (uint32_t) kstack;
+
     return pcb->metadata.pid;
 
-cleanup_fail:
-    _paging_kernel_page_directory.table[0] = old_entry;
-    flush_single_tlb((void*)0);
-    paging_use_page_directory(caller_pd);
-    paging_free_page_directory(new_pd_phys);
+fail_free_stack_frame:
+    paging_free_user_page_frame(new_pd, stack_addr);
+fail_free_code_frame:
+    paging_free_user_page_frame(new_pd, code_addr);
+fail_free_page_directory:
+    paging_free_page_directory(new_pd);
     return -1;
 }
 
 bool process_destroy(uint32_t pid) {
     if (pid == 0 || pid > PROCESS_COUNT_MAX) return false;
     struct ProcessControlBlock *pcb = &_process_list[pid-1];
-    if (pcb->metadata.state == PROCESS_STATE_TERMINATED) return false;
-    
-    struct PageDirectory *current_pd = paging_get_current_page_directory_addr();
-    struct PageDirectory *kernel_pd_phys = (struct PageDirectory*) get_kernel_pd_phys_addr();
-    
-    paging_use_page_directory(kernel_pd_phys);
+    if (pcb->metadata.pid == 0 || pcb->metadata.state == PROCESS_STATE_TERMINATED) return false;
 
-    PageDirectoryEntry temp_flags = {
-        .present_bit = 1, .write_bit = 1, .use_pagesize_4_mb = 1,
-        .lower_address = ((uint32_t)pcb->context.page_directory_virtual_addr >> 22)
-    };
-    
-    PageDirectoryEntry old_entry = _paging_kernel_page_directory.table[0];
-    
-    _paging_kernel_page_directory.table[0] = temp_flags;
-    flush_single_tlb((void*)0);
+    struct PageDirectory *pd_phys = pcb->context.page_directory_phys_addr;
+    struct PageDirectory *pd_virt = PAGING_KERNEL_PHYS_TO_VIRT(pd_phys);
 
-    struct PageDirectory *victim_pd_virt = (struct PageDirectory*) 0;
+    // Never keep running on an address space that is being torn down
+    if (paging_get_current_page_directory_addr() == pd_phys) {
+        paging_use_page_directory(PAGING_KERNEL_VIRT_TO_PHYS(&_paging_kernel_page_directory));
+    }
 
     for (uint32_t i = 0; i < pcb->memory.page_frame_used_count; i++) {
-        void *virt_addr = pcb->memory.virtual_addr_used[i];
-        
-        paging_free_user_page_frame(victim_pd_virt, virt_addr);
+        paging_free_user_page_frame(pd_virt, pcb->memory.virtual_addr_used[i]);
     }
-    _paging_kernel_page_directory.table[0] = old_entry;
-    flush_single_tlb((void*)0);
-
-    paging_free_page_directory(pcb->context.page_directory_virtual_addr);
+    paging_free_page_directory(pd_virt);
 
     pcb->metadata.state = PROCESS_STATE_TERMINATED;
     pcb->memory.page_frame_used_count = 0;
-    
-    if (current_pd != pcb->context.page_directory_virtual_addr) {
-        paging_use_page_directory(current_pd);
-    }
-
     return true;
 }
 
 struct ProcessControlBlock* process_get(uint32_t pid) {
     if (pid == 0 || pid > PROCESS_COUNT_MAX) return NULL;
+    if (_process_list[pid-1].metadata.pid == 0) return NULL;
     return &_process_list[pid-1];
+}
+
+struct ProcessControlBlock* process_get_current_running_pcb(void) {
+    for (int i = 0; i < PROCESS_COUNT_MAX; i++) {
+        if (_process_list[i].metadata.pid != 0 &&
+            _process_list[i].metadata.state == PROCESS_STATE_RUNNING) {
+            return &_process_list[i];
+        }
+    }
+    return NULL;
 }

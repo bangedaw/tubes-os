@@ -43,7 +43,7 @@ process_context_switch:
     ; --- MUAT CONTEXT PROSES BARU (dari next_context) ---
     
     ; 1. Switch Page Directory (CR3)
-    ; Offset 52 adalah page_directory_virtual_addr
+    ; Offset 52 adalah page_directory_phys_addr (alamat fisik untuk CR3)
     mov ecx, [edx + 52]
     mov cr3, ecx        ; PENTING: Ini mengganti Virtual Address Space!
 

@@ -15,6 +15,24 @@
 #define SCANCODE_RSHIFT_RELEASED 0xB6
 #define SCANCODE_CTRL_PRESSED    0x1D
 #define SCANCODE_CTRL_RELEASED   0x9D
+#define SCANCODE_CAPSLOCK        0x3A
+#define SCANCODE_EXTENDED_PREFIX 0xE0
+
+// Extended scancodes (sent after the 0xE0 prefix)
+#define SCANCODE_EXT_ARROW_UP    0x48
+#define SCANCODE_EXT_ARROW_DOWN  0x50
+#define SCANCODE_EXT_ARROW_LEFT  0x4B
+#define SCANCODE_EXT_ARROW_RIGHT 0x4D
+
+/*
+ * Special (non-ASCII) key codes put into the keyboard buffer. Values >= 0x80 so they
+ * never collide with ASCII or Ctrl+letter control codes (Ctrl+A..Z = 0x01..0x1A).
+ */
+#define KEY_ARROW_UP    ((char) 0x80)
+#define KEY_ARROW_DOWN  ((char) 0x81)
+#define KEY_ARROW_LEFT  ((char) 0x82)
+#define KEY_ARROW_RIGHT ((char) 0x83)
+#define KEY_CTRL_C      ((char) 0x03)
 
 /**
  * KeyboardDriverState - Menyimpan semua state driver keyboard.
@@ -32,6 +50,8 @@ struct KeyboardDriverState {
     bool rshift_pressed;
     bool ctrl_pressed;
     bool keyboard_input_on;
+    bool capslock_on;
+    bool extended_scancode; // previous byte was the 0xE0 prefix
     char buffer[KEYBOARD_BUFFER_SIZE];
     uint16_t read_index;
     uint16_t write_index;

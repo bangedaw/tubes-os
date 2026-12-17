@@ -2,7 +2,7 @@
 #include "header/driver/cmos.h" 
 
 void syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
-    __asm__ volatile("int $0x30" : : "a"(eax), "b"(ebx), "c"(ecx), "d"(edx));
+    __asm__ volatile("int $0x30" : : "a"(eax), "b"(ebx), "c"(ecx), "d"(edx) : "memory");
 }
 
 int strlen(char *str) {
@@ -19,8 +19,10 @@ void get_input(char *buf, int max) {
     int i = 0;
     while (i < max - 1) {
         char c = 0;
-        syscall(4, (uint32_t)&c, 0, 0); 
-        if (c != 0) {
+        syscall(4, (uint32_t)&c, 0, 0);
+        if (c == 0) {
+            syscall(22, 5, 0, 0); // belum ada input: sleep sebentar, jangan busy-loop
+        } else {
             if (c == '\n') break;
             if (c == '\b') {
                 if (i > 0) {

@@ -3,6 +3,7 @@
 #include "header/cpu/interrupt.h"
 #include "header/process/process.h"
 #include "header/driver/framebuffer.h"
+#include "header/stdlib/string.h"
 
 // Konfigurasi Timer (1000 Hz / 1 ms interval)
 #define PIT_MAX_FREQUENCY           1193182
@@ -16,7 +17,37 @@
 #define PIT_COMMAND_VALUE           (PIT_COMMAND_VALUE_BINARY_MODE | PIT_COMMAND_VALUE_OPR_SQUARE_WAVE | PIT_COMMAND_VALUE_ACC_LOHIBYTE | PIT_COMMAND_VALUE_CHANNEL)
 #define PIT_CHANNEL_0_DATA_PIO      0x40
 
-static int current_process_index = -1; 
+static int current_process_index = -1;
+
+// Number of timer interrupts since scheduler_init(), 1 tick ~= 1 ms
+static volatile uint32_t timer_ticks = 0;
+
+void scheduler_timer_tick(void) {
+    timer_ticks++;
+}
+
+uint32_t scheduler_get_ticks(void) {
+    return timer_ticks;
+}
+
+void scheduler_sleep_ms(uint32_t ms) {
+    uint32_t start = timer_ticks;
+    while ((uint32_t) (timer_ticks - start) < ms) {
+        // Idle until the next interrupt. "sti; hlt" is atomic (sti only takes effect
+        // after the next instruction), so the wake-up interrupt cannot be missed.
+        // The timer handler round-robins to other processes meanwhile.
+        __asm__ volatile("sti; hlt; cli" ::: "memory");
+    }
+}
+
+static void scheduler_halt_no_process(void) {
+    extern void kernel_puts(const char* str, uint32_t count, uint8_t color);
+    const char *msg = "\n[tapOS] No process left to run. System halted.\n";
+    kernel_puts(msg, strlen(msg), 0x0C);
+    while (true) {
+        __asm__ volatile("cli; hlt");
+    }
+}
 
 void activate_timer_interrupt(void) {
     __asm__ volatile("cli");
@@ -58,8 +89,9 @@ void scheduler_switch_to_next_process(void) {
         }
     }
 
-    // Tidak ada proses lain? Kembali saja (atau jalankan idle task)
-    if (next_process_index == -1) return;
+    // Tidak ada proses yang bisa dijalankan sama sekali (semua sudah exit / di-kill).
+    // Kembali ke caller tidak aman: address space proses terakhir sudah dibebaskan.
+    if (next_process_index == -1) scheduler_halt_no_process();
 
     uintptr_t kernel_stack_base = (uintptr_t) process_kernel_stacks[next_process_index];
     uint32_t new_kernel_stack_top = kernel_stack_base + KERNEL_PROCESS_STACK_SIZE;

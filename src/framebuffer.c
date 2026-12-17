@@ -6,6 +6,7 @@
 #include "header/cpu/portio.h"
 
 void framebuffer_set_cursor(uint8_t r, uint8_t c) {
+    if (r >= FRAMEBUFFER_HEIGHT || c >= FRAMEBUFFER_WIDTH) return;
     uint16_t pos = (r * 80) + c;
 
     out(CURSOR_PORT_CMD, 14);
@@ -16,6 +17,8 @@ void framebuffer_set_cursor(uint8_t r, uint8_t c) {
 }
 
 void framebuffer_write(uint8_t row, uint8_t col, char c, uint8_t fg, uint8_t bg) {
+    // Outside the 80x25 screen: ignore instead of writing past VGA memory
+    if (row >= FRAMEBUFFER_HEIGHT || col >= FRAMEBUFFER_WIDTH) return;
     uint16_t index = (row * 80) + col;
     uint16_t byte_offset = index * 2;
     uint8_t *framebuffer = (uint8_t*) FRAMEBUFFER_MEMORY_OFFSET;
@@ -39,10 +42,8 @@ void framebuffer_clear(void) {
 }
 
 void framebuffer_puts_at(uint8_t row, uint8_t col, const char* str, uint8_t fg, uint8_t bg) {
-    int i = 0;
-    while (str[i] != '\0') {
+    for (int i = 0; str[i] != '\0' && col + i < FRAMEBUFFER_WIDTH; i++) {
         framebuffer_write(row, col + i, str[i], fg, bg);
-        i++;
     }
 }
 

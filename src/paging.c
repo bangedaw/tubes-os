@@ -112,59 +112,43 @@ void paging_set_page_flags(struct PageDirectory *page_dir, void *virtual_addr, b
     }
 }
 
+/*
+ * Page directories are only 4 KiB, so instead of burning a whole 4 MiB page frame
+ * for each one, they live in a statically allocated pool inside kernel .bss.
+ * Kernel .bss is mapped in every address space (higher half), so the kernel can
+ * edit any page directory through its virtual address without temporary mappings.
+ */
+static struct PageDirectory page_directory_pool[PAGING_DIRECTORY_TABLE_MAX_COUNT];
+static bool page_directory_pool_used[PAGING_DIRECTORY_TABLE_MAX_COUNT];
+
 struct PageDirectory* paging_create_new_page_directory(void) {
-    uint32_t physical_frame_index = 0;
-    bool found = false;
-    for (int i = 1; i < PAGE_FRAME_MAX_COUNT; i++) {
-        if (!page_manager_state.page_frame_map[i]) {
-            physical_frame_index = i;
-            found = true;
-            break;
+    for (int i = 0; i < PAGING_DIRECTORY_TABLE_MAX_COUNT; i++) {
+        if (page_directory_pool_used[i]) continue;
+
+        page_directory_pool_used[i] = true;
+        struct PageDirectory *page_dir = &page_directory_pool[i];
+        memset(page_dir, 0, sizeof(struct PageDirectory));
+
+        // Share the kernel higher half (0xC0000000 and above) with every process
+        for (unsigned int j = 0x300; j < PAGE_ENTRY_COUNT; j++) {
+            page_dir->table[j] = _paging_kernel_page_directory.table[j];
         }
+        return page_dir;
     }
-    if (!found) return NULL;
-
-    page_manager_state.page_frame_map[physical_frame_index] = true;
-    page_manager_state.free_page_frame_count--;
-
-    void* phys_addr = (void*)(physical_frame_index * PAGE_FRAME_SIZE);
-
-    PageDirectoryEntry flags = {
-        .present_bit = 1,
-        .write_bit   = 1,
-        .use_pagesize_4_mb = 1,
-        .lower_address = physical_frame_index 
-    };
-    
-    PageDirectoryEntry old_entry = _paging_kernel_page_directory.table[0];
-    
-    _paging_kernel_page_directory.table[0] = flags;
-    flush_single_tlb((void*)0);
-
-    struct PageDirectory* new_pd_virt = (struct PageDirectory*) 0;
-    memset(new_pd_virt, 0, sizeof(struct PageDirectory));
-
-    // Copy Kernel Higher Half (0x300 - 1024)
-    for (unsigned int i = 0x300; i < 1024; i++) {
-        new_pd_virt->table[i] = _paging_kernel_page_directory.table[i];
-    }
-
-    _paging_kernel_page_directory.table[0] = old_entry;
-    flush_single_tlb((void*)0);
-
-    return (struct PageDirectory*) phys_addr;
+    return NULL;
 }
 
 bool paging_free_page_directory(struct PageDirectory *page_dir) {
-    uint32_t phys_addr = (uint32_t)page_dir;
-    uint32_t frame_index = phys_addr / PAGE_FRAME_SIZE;
-
-    if (frame_index > 1 && frame_index < PAGE_FRAME_MAX_COUNT) {
-        page_manager_state.page_frame_map[frame_index] = false;
-        page_manager_state.free_page_frame_count++;
-        return true;
+    if (page_dir < &page_directory_pool[0] ||
+        page_dir >= &page_directory_pool[PAGING_DIRECTORY_TABLE_MAX_COUNT]) {
+        return false;
     }
-    return false;
+    uint32_t index = page_dir - page_directory_pool;
+    if (!page_directory_pool_used[index]) return false;
+
+    memset(page_dir, 0, sizeof(struct PageDirectory));
+    page_directory_pool_used[index] = false;
+    return true;
 }
 
 struct PageDirectory* paging_get_current_page_directory_addr(void) {
@@ -173,6 +157,6 @@ struct PageDirectory* paging_get_current_page_directory_addr(void) {
     return (struct PageDirectory*) cr3;
 }
 
-void paging_use_page_directory(struct PageDirectory *page_dir_virtual_addr) {
-    asm volatile("mov %0, %%cr3" : : "r"(page_dir_virtual_addr) : "memory");
+void paging_use_page_directory(struct PageDirectory *page_dir_physical_addr) {
+    asm volatile("mov %0, %%cr3" : : "r"(page_dir_physical_addr) : "memory");
 }

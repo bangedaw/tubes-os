@@ -90,20 +90,22 @@ Berikut adalah daftar fitur yang telah diimplementasikan dalam tapOS:
 > *Otak dari segalanya. Fondasi yang tak tergoyahkan.*
 * **GDT & IDT**: Global Descriptor Table dan Interrupt Descriptor Table untuk menangani proteksi memori dan interupsi hardware.
 * **Interrupt Handling**: Penanganan interupsi keyboard, timer, dan syscall.
-* **Paging**: Manajemen memori virtual untuk isolasi alamat memori kernel dan user.
-* **Scheduler**: Penjadwalan proses (*Multitasking*) dengan algoritma Round Robin.
-* **System Calls**: Interface penghubung antara user program dan kernel.
+* **Exception Isolation**: *Page fault*, *division by zero*, GPF, dll. dari program user hanya mematikan proses tersebut (dengan pesan), bukan seluruh OS. Exception di kernel menampilkan *kernel panic* beserta EIP/CR2.
+* **Paging**: Manajemen memori virtual untuk isolasi alamat memori kernel dan user. Page directory diambil dari *pool* statis di kernel (4 KiB per proses, bukan 1 frame 4 MiB).
+* **Scheduler**: Penjadwalan proses (*Multitasking*) dengan algoritma Round Robin, plus timer 1000 Hz untuk `sleep` yang tidak *busy-wait*.
+* **System Calls**: Interface penghubung antara user program dan kernel. Setiap pointer dari user divalidasi agar program tidak bisa membuat kernel menulis ke memori kernel.
 
 ### 🗄️ Filesystem (The Vice-Leader)
 > *Menjaga data tetap terorganisir dan aman.*
-* **EXT2 Support**: Driver untuk membaca dan menulis filesystem EXT2.
-* **CRUD Operations**: Kemampuan membuat folder, menulis file, membaca direktori, dan menghapus file.
+* **EXT2 Support**: Driver untuk membaca dan menulis filesystem EXT2 (8 *block group* x 4096 block, seluruh 16 MB disk terpakai).
+* **File Besar**: Direct, *singly indirect*, dan *doubly indirect block* (maksimal ~8 MiB per file).
+* **CRUD Operations**: Kemampuan membuat folder, menulis file, membaca direktori, dan menghapus file. Penghapusan membebaskan semua block (termasuk block indirect), dan penulisan yang gagal (disk/direktori penuh) di-*rollback* tanpa kebocoran.
 
 ### 💻 User Shell (The Partner)
 > *Wajah dari tapOS. Tempat user berinteraksi.*
-* **Command Line Interface**: Shell interaktif dengan *history* dan *autocomplete* sederhana.
-* **Built-in Commands**: Utilitas dasar seperti `ls`, `cd`, `cat`, dll.
-* **External Program Execution**: Mampu menjalankan program biner terpisah (ELF/Binary) dari disk.
+* **Command Line Interface**: Shell interaktif dengan *history* (panah atas/bawah), *autocomplete* (Tab), dan Ctrl+C untuk membatalkan baris.
+* **Built-in Commands**: Utilitas dasar seperti `ls`, `cd`, `cat`, dll. Semua menerima path (`/folder1/x`, `../a`, `a/b`).
+* **External Program Execution**: Mampu menjalankan program biner terpisah dari disk, cukup dengan mengetik namanya (dicari lewat `PATH`).
 
 ## 🎮 Command List
 
@@ -113,12 +115,12 @@ Berikut adalah senjata (command) yang bisa kamu gunakan di terminal **tapOS**:
 | Command | 📝 Deskripsi |
 | :--- | :--- |
 | `ls` | Menampilkan daftar file dan folder di direktori saat ini. |
-| `cd <dir>` | Berpindah direktori (Gunakan `..` untuk kembali). |
+| `cd <path>` | Berpindah direktori (`..`, `/`, `a/b`, `/folder1`). |
 | `mkdir <dir>` | Membuat markas (folder) baru. |
 | `cat <file>` | Membaca isi surat/file teks. |
 | `cp <src> <dst>` | Menyalin file atau folder (rekursif). |
 | `mv <src> <dst>` | Memindahkan atau mengubah nama file/folder. |
-| `rm <file>` | Menghancurkan (menghapus) file atau folder. |
+| `rm [-r] <path>` | Menghancurkan (menghapus) file atau folder. `-r` untuk folder yang berisi. |
 | `find <name>` | Mencari jejak file secara rekursif. |
 | `grep <pat> <file>` | Mencari pola teks tertentu di dalam file. |
 
@@ -127,24 +129,34 @@ Berikut adalah senjata (command) yang bisa kamu gunakan di terminal **tapOS**:
 | :--- | :--- |
 | `ps` | Menampilkan daftar anggota (proses) yang sedang aktif. |
 | `kill <pid>` | Menghentikan paksa proses pembangkang berdasarkan PID. |
-| `exec <prog>` | Menjalankan program eksternal dari disk. |
-| `export` | Mengatur Environment Variable (PATH) agar command lebih fleksibel. |
+| `[exec] <prog> [args]` | Menjalankan program eksternal dari disk (dicari di `PATH`). `exec` boleh dihilangkan. |
+| `export list\|add\|rm <dir>` | Mengatur Environment Variable (PATH) agar command lebih fleksibel. Tersimpan di `path.cfg`. |
 | `clear` | Membersihkan layar terminal agar kembali bersih. |
-| `clock` | Menampilkan waktu saat ini (CMOS). |
+| `clock` | Menampilkan waktu saat ini (CMOS) di pojok kanan bawah, berjalan di *background*. |
+| `sh <file>` | Menjalankan *shell script* (satu perintah per baris). |
 | `shutdown` | Mematikan sistem operasi (QEMU). |
 
 ### 🌟 Special Features (The Toman Spirit)
 | Command | 📝 Deskripsi |
 | :--- | :--- |
-| `badapple` | 🍎 Memainkan animasi legendaris "Bad Apple" (ASCII Art). |
-| `donut` | 🍩 Menampilkan animasi Donut 3D berputar menggunakan matematika *fixed-point*. |
-| `music` | 🎵 Memutar lagu kebanggaan **"Imperial March"** menggunakan PC Speaker. |
+| `badapple` | 🍎 Memainkan animasi legendaris "Bad Apple" (ASCII Art), 799 frame sinkron dengan durasi lagu aslinya. Tekan `q` untuk berhenti. |
+| `donut` | 🍩 Menampilkan animasi Donut 3D berputar menggunakan matematika *fixed-point*. Tekan `q` untuk keluar. |
+| `music` | 🎵 Memutar lagu kebanggaan **"Imperial March"** menggunakan PC Speaker. Tekan `q` untuk berhenti. |
+| `game` | 🎲 Game tebak angka 1-100. Ketik `q` untuk keluar. |
+
+### ⌨️ Shortcut Keyboard
+| Tombol | 📝 Fungsi |
+| :--- | :--- |
+| `↑` / `↓` | Menelusuri *history* perintah (16 terakhir). |
+| `Tab` | *Autocomplete* nama command / file. |
+| `Ctrl+C` | Membatalkan baris yang sedang diketik. |
+| `Caps Lock` | Huruf kapital. |
 
 ---
 
 ## 🚀 Cara Build & Run
 
-Pastikan Anda memiliki *dependencies* berikut: `gcc`, `nasm`, `make`, `genext2fs`, dan `qemu-system-i386`.
+Pastikan Anda memiliki *dependencies* berikut: `gcc` (dengan dukungan `-m32`), `nasm`, `make`, `genisoimage`, `qemu-img`, dan `qemu-system-i386`.
 
 1.  **Clean System**
 
@@ -157,8 +169,10 @@ Pastikan Anda memiliki *dependencies* berikut: `gcc`, `nasm`, `make`, `genext2fs
 
     Lakukan kompilasi seluruh source code dan pembuatan image OS, serta jalankan tapOS menggunakan emulator QEMU:
     ```bash
-    make run
+    make run-nodbg
     ```
+
+    `make run` menjalankan QEMU dengan `-s -S` sehingga OS **menunggu debugger GDB** terhubung di port 1234 (lihat konfigurasi `.vscode/launch.json`). Gunakan `make run-nodbg` untuk langsung menjalankan OS.
 
 ## 🎨 Maskot Kelompok
 
