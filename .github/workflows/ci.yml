@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            nasm gcc-multilib genisoimage qemu-utils qemu-system-x86 python3
+
+      - name: Build kernel, ISO and disk image
+        run: make build
+
+      - name: Filesystem unit tests (ASan + UBSan)
+        run: make test-fs
+
+      - name: End-to-end tests in QEMU
+        run: make test-e2e
