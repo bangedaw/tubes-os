@@ -3,6 +3,9 @@
 //   g  draw all 256 colours, wait for a key, exit WITHOUT restoring text mode
 //   l  draw, then loop forever (Ctrl+C / kill)
 //   c  draw, then crash with a page fault
+//   k  raw keyboard: report the highest number of keys held together, end with Esc
+//   t  start a tone and exit without stopping it
+//   m  allocate every extra page and check that it is zeroed and writable
 //   n  drawing without owning the screen must be ignored
 #include <stdint.h>
 #include "header/stdlib/syscall.h"
@@ -34,9 +37,51 @@ static void draw(void) {
     syscall(SYSCALL_VIDEO_BLIT, (uint32_t) frame, 0, 0);
 }
 
+// Exit code = most keys down at the same time
+static int test_keys(void) {
+    static uint8_t down[256];
+    int8_t result = -1;
+    for (int i = 0; i < 20 && result != 0; i++) {
+        syscall(SYSCALL_KEYBOARD_RAW, 1, (uint32_t) &result, 0);
+        if (result != 0) syscall(SYSCALL_SLEEP_MS, 25, 0, 0);
+    }
+    if (result != 0) return 100;
+    int held = 0, most = 0;
+    while (1) {
+        uint16_t event = 0;
+        syscall(SYSCALL_KEY_EVENT, (uint32_t) &event, 0, 0);
+        if (event == 0) { syscall(SYSCALL_SLEEP_MS, 5, 0, 0); continue; }
+        uint8_t code = event & KEY_EVENT_CODE_MASK;
+        uint8_t pressed = (event & KEY_EVENT_PRESSED) != 0;
+        if (code == 1 && pressed) return held == 0 ? most : 101; // Esc; 101 = a release was missed
+        held += pressed - down[code];
+        down[code] = pressed;
+        if (held > most) most = held;
+    }
+}
+
+// Exit code = number of extra pages, 0 = a page was dirty
+static int test_memory(void) {
+    int pages = 0;
+    while (1) {
+        uint32_t address = 0;
+        syscall(SYSCALL_PAGE_ALLOC, (uint32_t) &address, 0, 0);
+        if (address == 0) return pages;
+        volatile uint32_t *words = (volatile uint32_t*) address;
+        for (uint32_t i = 0; i < 1024 * 1024; i += 511) {
+            if (words[i] != 0) return 0;
+            words[i] = 0xDEADBEEF;
+        }
+        pages++;
+    }
+}
+
 int main(int argc, char **argv) {
     char mode = argc > 1 ? argv[1][0] : 'g';
     if (mode == 'n') { draw(); return 7; }
+    if (mode == 'k') return test_keys();
+    if (mode == 't') { syscall(SYSCALL_SPEAKER_SET, 440, 0, 0); return 0; }
+    if (mode == 'm') return test_memory();
     if (set_mode(VIDEO_MODE_GRAPHICS) != 0) return 1;
     draw();
     if (mode == 'c') *(volatile uint32_t*) 0xC0100000 = 1;

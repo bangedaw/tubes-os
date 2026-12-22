@@ -40,8 +40,21 @@ enum SyscallNumber {
     SYSCALL_VIDEO_SET_MODE    = 27, // ebx = VIDEO_MODE_*, ecx = int8_t* result (0 = ok, -1 = not the foreground process / screen taken)
     SYSCALL_VIDEO_BLIT        = 28, // ebx = uint8_t[VIDEO_FRAME_SIZE], one palette index per pixel
     SYSCALL_VIDEO_PALETTE     = 29, // ebx = uint8_t[VIDEO_PALETTE_SIZE], (r, g, b) 0..63 per colour
+    SYSCALL_KEYBOARD_RAW      = 30, // ebx = 1 on / 0 off, ecx = int8_t* result (0 = ok, -1 = not the foreground process)
+    SYSCALL_KEY_EVENT         = 31, // ebx = uint16_t* next KEY_EVENT_* value (0 = none), needs KEYBOARD_RAW
+    SYSCALL_SPEAKER_SET       = 32, // ebx = frequency Hz (0 = silence). Returns at once, the tone keeps playing
+    SYSCALL_PAGE_ALLOC        = 33, // ebx = uint32_t* address of 4 MiB of zeroed memory (0 = none left)
     SYSCALL_COUNT
 };
+
+/*
+ * SYSCALL_KEY_EVENT value: bits 0-6 = scancode (set 1), bit 7 = extended key (0xE0
+ * prefix, e.g. the arrow keys), bit 8 = 1 pressed / 0 released. Holding a key repeats
+ * the "pressed" event. KEY_EVENT_OVERFLOW: events were lost, assume all keys are up.
+ */
+#define KEY_EVENT_CODE_MASK 0x00FF
+#define KEY_EVENT_PRESSED   0x0100
+#define KEY_EVENT_OVERFLOW  0xFFFF
 
 // SYSCALL_VIDEO_SET_MODE modes. The text console returns automatically when the process exits
 #define VIDEO_MODE_TEXT     0

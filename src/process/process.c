@@ -8,6 +8,7 @@
 #include "header/driver/serial.h"
 #include "header/driver/keyboard.h"
 #include "header/driver/video.h"
+#include "header/driver/speaker.h"
 
 #define PROCESS_ARG_COUNT_MAX  16
 #define PROCESS_ARG_LENGTH_MAX 64
@@ -202,6 +203,26 @@ fail_free_page_directory:
     return -1;
 }
 
+/* ============================= EXTRA USER MEMORY ============================= */
+
+void* process_allocate_page(struct ProcessControlBlock *pcb) {
+    if (pcb == NULL || pcb->memory.page_frame_used_count >= PROCESS_PAGE_FRAME_COUNT_MAX) return NULL;
+
+    // Pages 0 and 1 are the program and the stack, page 2 is the first extra one
+    uint32_t extra_index = pcb->memory.page_frame_used_count - 2;
+    void *address = (void*) (PROCESS_USER_HEAP_BASE + extra_index * PAGE_FRAME_SIZE);
+    struct PageDirectory *page_dir = PAGING_KERNEL_PHYS_TO_VIRT(pcb->context.page_directory_phys_addr);
+    if (!paging_allocate_user_page_frame(page_dir, address)) return NULL;
+
+    // Never leak what the previous owner of this frame left behind
+    void *dest = address;
+    uint32_t count = PAGE_FRAME_SIZE / 4;
+    __asm__ volatile("cld; rep stosl" : "+D"(dest), "+c"(count) : "a"(0) : "memory");
+
+    pcb->memory.virtual_addr_used[pcb->memory.page_frame_used_count++] = address;
+    return address;
+}
+
 /* ============================ FOREGROUND PROCESS ============================ */
 
 // Process that receives Ctrl+C (0 = none: the key goes to whoever reads the keyboard)
@@ -250,6 +271,8 @@ bool process_exit(uint32_t pid, int32_t exit_code) {
 
     // Hand back exclusive devices, on every exit path (exit, Ctrl+C, kill, crash)
     video_release(pid);
+    keyboard_raw_release(pid);
+    speaker_release(pid);
 
     free_address_space(pcb);
     pcb->metadata.exit_code = exit_code;

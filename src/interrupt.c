@@ -465,9 +465,14 @@ done:
     }
 }
 
+static uint32_t current_pid(void) {
+    struct ProcessControlBlock *self = process_get_current_running_pcb();
+    return self != NULL ? self->metadata.pid : 0;
+}
+
 static void sys_beep(struct CPURegister *regs) {
     (void) regs;
-    speaker_tone(500, 40);
+    speaker_tone(current_pid(), 500, 40);
 }
 
 static void sys_shutdown(struct CPURegister *regs) {
@@ -481,7 +486,7 @@ static void sys_framebuffer_write(struct CPURegister *regs) {
 }
 
 static void sys_tone(struct CPURegister *regs) {
-    speaker_tone(ARG_EBX, ARG_ECX); // frequency 0 = rest
+    speaker_tone(current_pid(), ARG_EBX, ARG_ECX); // frequency 0 = rest
 }
 
 static void sys_uptime_ms(struct CPURegister *regs) {
@@ -520,11 +525,6 @@ static void sys_set_foreground(struct CPURegister *regs) {
     }
 }
 
-static uint32_t current_pid(void) {
-    struct ProcessControlBlock *self = process_get_current_running_pcb();
-    return self != NULL ? self->metadata.pid : 0;
-}
-
 static void sys_video_set_mode(struct CPURegister *regs) {
     REQUIRE_USER(user_buffer_valid(ARG_ECX, sizeof(int8_t)));
     uint32_t pid = current_pid();
@@ -546,6 +546,32 @@ static void sys_video_blit(struct CPURegister *regs) {
 static void sys_video_palette(struct CPURegister *regs) {
     REQUIRE_USER(user_buffer_valid(ARG_EBX, VIDEO_PALETTE_SIZE));
     if (video_owned_by(current_pid())) video_set_palette((const uint8_t*) ARG_EBX);
+}
+
+static void sys_keyboard_raw(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_ECX, sizeof(int8_t)));
+    uint32_t pid = current_pid();
+    int8_t result = 0;
+    if (ARG_EBX != 0) {
+        if (process_get_foreground() != pid || !keyboard_raw_acquire(pid)) result = -1;
+    } else {
+        keyboard_raw_release(pid);
+    }
+    *((int8_t*) ARG_ECX) = result;
+}
+
+static void sys_key_event(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(uint16_t)));
+    *((uint16_t*) ARG_EBX) = keyboard_raw_next_event(current_pid());
+}
+
+static void sys_speaker_set(struct CPURegister *regs) {
+    speaker_set(current_pid(), ARG_EBX);
+}
+
+static void sys_page_alloc(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(uint32_t)));
+    *((uint32_t*) ARG_EBX) = (uint32_t) process_allocate_page(process_get_current_running_pcb());
 }
 
 static const SyscallHandler syscall_table[SYSCALL_COUNT] = {
@@ -579,6 +605,10 @@ static const SyscallHandler syscall_table[SYSCALL_COUNT] = {
     [SYSCALL_VIDEO_SET_MODE]    = sys_video_set_mode,
     [SYSCALL_VIDEO_BLIT]        = sys_video_blit,
     [SYSCALL_VIDEO_PALETTE]     = sys_video_palette,
+    [SYSCALL_KEYBOARD_RAW]      = sys_keyboard_raw,
+    [SYSCALL_KEY_EVENT]         = sys_key_event,
+    [SYSCALL_SPEAKER_SET]       = sys_speaker_set,
+    [SYSCALL_PAGE_ALLOC]        = sys_page_alloc,
 };
 
 void syscall_handler(struct InterruptFrame frame) {
