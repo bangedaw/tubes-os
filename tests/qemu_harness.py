@@ -129,9 +129,13 @@ class TapOS:
 
     # ------------------------------------------------------------------ input
     def hold(self, keys, ms):
-        """Hold a key (or 'w-d' for several at once) for ms milliseconds."""
+        """Hold a key (or 'w-d' for several at once) for ms milliseconds.
+
+        QEMU waits ms after every press and again after every release, and queues later
+        keys behind that: wait for all of it, or the next key arrives too late.
+        """
         self.monitor(f"sendkey {keys} {ms}")
-        time.sleep(ms / 1000 + 0.05)
+        time.sleep(2 * len(keys.split("-")) * ms / 1000 + 0.05)
 
     def key(self, k, delay=0.03):
         self.monitor(f"sendkey {k}")

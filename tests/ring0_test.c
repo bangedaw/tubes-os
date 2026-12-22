@@ -158,6 +158,20 @@ static void test_wandering(void) {
     CHECK(fewest_colours > 8, "every view shows something (at least %d colours)", fewest_colours);
 }
 
+static void test_render(void) {
+    static uint8_t first[SCREEN_W * SCREEN_H];
+    for (int round = 0; round < 2; round++) {
+        game_init(NULL, 0);
+        player_reset();
+        game_start_level(1);
+        for (int i = 0; i < 50; i++) tick();
+        memset(frame, round, sizeof(frame)); // every pixel must be drawn again
+        game_draw(frame);
+        if (round == 0) memcpy(first, frame, sizeof(frame));
+    }
+    CHECK(memcmp(first, frame, sizeof(frame)) == 0, "the same position gives the same picture, every pixel drawn");
+}
+
 static void test_mechanics(void) {
     game_init(NULL, 0);
     player_reset();
@@ -365,6 +379,7 @@ int main(int argc, char **argv) {
     if (error != NULL) return 1;
     test_assets();
     test_save();
+    test_render();
     test_mechanics();
     test_wandering();
     CHECK(bot_play(1, true, false) == LEVEL_COUNT, "all levels can be finished");
