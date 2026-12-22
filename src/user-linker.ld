@@ -5,7 +5,7 @@ SECTIONS {
 
     .text ALIGN(4): {
         *(.crt0)
-        *(.text)
+        *(.text .text.*)
     }
 
     .rodata ALIGN(4): {
@@ -13,12 +13,12 @@ SECTIONS {
     }
 
     .data ALIGN(4): {
-        *(.data)
+        *(.data .data.*)
     }
 
     .bss ALIGN(4): {
         *(COMMON)
-        *(.bss)
+        *(.bss .bss.*)
     }
 
     _linker_user_program_end = .;

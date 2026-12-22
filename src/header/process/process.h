@@ -95,6 +95,8 @@ extern uint8_t process_kernel_stacks[PROCESS_COUNT_MAX][KERNEL_PROCESS_STACK_SIZ
 // User program image is loaded at virtual address 0, limited to 1 MiB (see user-linker.ld)
 #define PROCESS_USER_PROGRAM_BASE      0x00000000u
 #define PROCESS_USER_PROGRAM_MAX_SIZE  0x00100000u
+// Extra pages (process_allocate_page) follow the program page
+#define PROCESS_USER_HEAP_BASE         0x00400000u
 // User stack occupies the last 4 MiB page below the kernel
 #define PROCESS_USER_STACK_PAGE        0xBFC00000u
 #define PROCESS_USER_STACK_TOP         0xC0000000u
@@ -132,6 +134,13 @@ uint32_t process_get_foreground(void);
  * Release a zombie's slot after its exit code was collected.
  */
 void process_reap(struct ProcessControlBlock *pcb);
+
+/**
+ * Give a process (whose address space must be active) one more 4 MiB page, filled
+ * with zeros. Freed automatically when the process exits.
+ * @return user virtual address, NULL if the process limit or physical memory is reached
+ */
+void* process_allocate_page(struct ProcessControlBlock *pcb);
 
 /**
  * @return true if pcb is a live process (READY, RUNNING or BLOCKED)

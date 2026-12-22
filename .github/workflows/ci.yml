@@ -27,5 +27,8 @@ jobs:
       - name: Filesystem unit tests (ASan + UBSan)
         run: make test-fs
 
+      - name: RING 0 logic tests, a bot plays every level (ASan + UBSan)
+        run: make test-ring0
+
       - name: End-to-end tests in QEMU
         run: make test-e2e

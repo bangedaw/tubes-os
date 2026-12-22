@@ -15,6 +15,8 @@
 #include "header/driver/speaker.h"
 #include "header/cpu/portio.h"
 #include "header/driver/serial.h"
+#include "header/driver/video.h"
+#include "header/driver/mouse.h"
 
 extern void load_gdt(struct GDTR* gdtr);
 extern struct EXT2Superblock superblock;
@@ -27,23 +29,11 @@ static uint8_t k_col = 0;
  * @brief Menggulung (scroll) layar ke atas sebanyak 1 baris.
  */
 static void scroll_screen(void) {
-    uint8_t *framebuffer = (uint8_t*) FRAMEBUFFER_MEMORY_OFFSET;
-    uint16_t line_size_bytes = FRAMEBUFFER_WIDTH * 2;
+    framebuffer_scroll_up();
 
-    // Geser baris 1-24 ke 0-23
-    memcpy(framebuffer, framebuffer + line_size_bytes, (FRAMEBUFFER_HEIGHT - 1) * line_size_bytes);
-
-    // Bersihkan baris terakhir
-    uint8_t *last_line = framebuffer + (FRAMEBUFFER_HEIGHT - 1) * line_size_bytes;
-    for (uint16_t i = 0; i < FRAMEBUFFER_WIDTH; i++) {
-        last_line[i * 2] = ' ';
-        last_line[i * 2 + 1] = 0x07;
-    }
-
-    uint8_t *second_last_line = framebuffer + (FRAMEBUFFER_HEIGHT - 2) * line_size_bytes;
-    for (uint16_t i = 71; i < 80; i++) {
-        second_last_line[i * 2] = ' '; 
-        second_last_line[i * 2 + 1] = 0x07;
+    // Hapus sisa jam (clock) yang ikut tergulung ke baris kedua dari bawah
+    for (uint8_t col = 71; col < FRAMEBUFFER_WIDTH; col++) {
+        framebuffer_write(FRAMEBUFFER_HEIGHT - 2, col, ' ', 0x7, 0x0);
     }
 
     // Reset kursor baris terakhir
@@ -172,6 +162,7 @@ void show_splash_screen() {
  * Fungsi Shutdown dengan Animasi
  */
 void power_off(void) {
+    video_force_text();
     framebuffer_clear();
     
     // 1. Tampilkan Pesan
@@ -221,6 +212,7 @@ void kernel_setup(void) {
     framebuffer_clear();
     framebuffer_set_cursor(0, 0);
     klog("GDT, IDT and PIC initialized");
+    klog(mouse_init() ? "PS/2 mouse enabled" : "no PS/2 mouse");
 
     initialize_filesystem_ext2();
     klog("filesystem mounted: %u/%u blocks free, %u inodes free",

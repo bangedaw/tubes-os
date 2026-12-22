@@ -37,6 +37,8 @@ KERNEL_OBJS = $(OUTPUT_FOLDER)/kernel-entrypoint.o \
 			  $(OUTPUT_FOLDER)/cmos.o \
 			  $(OUTPUT_FOLDER)/speaker.o \
 			  $(OUTPUT_FOLDER)/serial.o \
+			  $(OUTPUT_FOLDER)/video.o \
+			  $(OUTPUT_FOLDER)/mouse.o \
 
 
 # Target utama
@@ -61,6 +63,16 @@ run-persist: kernel iso
 
 # Menjalankan QEMU tanpa debug (no gdb). Log kernel & output console muncul di terminal (serial)
 run-nodbg: build
+	qemu-system-i386 \
+		-no-reboot \
+		-serial stdio \
+		-machine pcspk-audiodev=snd0 \
+		-audiodev pa,id=snd0,out.latency=20000 \
+		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
+		-cdrom $(OUTPUT_FOLDER)/$(ISO_NAME).iso
+
+# Sama seperti run-nodbg, tetapi memakai disk yang sudah ada (file dan progres game tidak hilang)
+run-nodbg-persist: kernel iso
 	qemu-system-i386 \
 		-no-reboot \
 		-serial stdio \
@@ -134,6 +146,12 @@ $(OUTPUT_FOLDER)/speaker.o: $(SOURCE_FOLDER)/driver/speaker.c
 	@$(CC) $(CFLAGS) $< -o $@
 
 $(OUTPUT_FOLDER)/serial.o: $(SOURCE_FOLDER)/driver/serial.c
+	@$(CC) $(CFLAGS) $< -o $@
+
+$(OUTPUT_FOLDER)/video.o: $(SOURCE_FOLDER)/driver/video.c
+	@$(CC) $(CFLAGS) $< -o $@
+
+$(OUTPUT_FOLDER)/mouse.o: $(SOURCE_FOLDER)/driver/mouse.c
 	@$(CC) $(CFLAGS) $< -o $@
 
 # Melakukan linking kernel
@@ -219,8 +237,29 @@ game: $(SOURCE_FOLDER)/crt0.s $(SOURCE_FOLDER)/game.c $(SOURCE_FOLDER)/user-link
 		crt0.o game.o -o $(OUTPUT_FOLDER)/game
 	@rm -f *.o
 
+# RING 0: game FPS. Dioptimasi (-O2) karena seluruh gambar 3D dihitung oleh CPU.
+# -fno-tree-loop-distribute-patterns: jangan ubah loop menjadi panggilan memset/memcpy
+RING0_SRCS   = $(wildcard $(SOURCE_FOLDER)/ring0/*.c)
+RING0_OBJS   = $(patsubst $(SOURCE_FOLDER)/ring0/%.c,$(OUTPUT_FOLDER)/ring0-obj/%.o,$(RING0_SRCS))
+RING0_CFLAGS = $(CFLAGS) -fno-pie -O2 -fno-tree-loop-distribute-patterns
+
+$(OUTPUT_FOLDER)/ring0-obj/%.o: $(SOURCE_FOLDER)/ring0/%.c $(wildcard $(SOURCE_FOLDER)/ring0/*.h)
+	@mkdir -p $(@D)
+	@$(CC) $(RING0_CFLAGS) $< -o $@
+
+ring0: $(RING0_OBJS) $(SOURCE_FOLDER)/crt0.s $(SOURCE_FOLDER)/user-linker.ld ring0-assets
+	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o $(OUTPUT_FOLDER)/ring0-obj/crt0.o
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
+		$(OUTPUT_FOLDER)/ring0-obj/crt0.o $(RING0_OBJS) -o $(OUTPUT_FOLDER)/ring0
+	@echo Linking ring0...
+
+# Tekstur, sprite, font, dan level (butuh python3, tanpa library tambahan)
+ring0-assets:
+	@mkdir -p $(OUTPUT_FOLDER)
+	@python3 tools/ring0/mkassets.py $(OUTPUT_FOLDER)/ring0.dat
+
 # Target bantu untuk memasukkan 'shell' ke 'storage.bin'
-insert-files: inserter user-shell clock hello donut game
+insert-files: inserter user-shell clock hello donut game ring0
 	@echo Resetting disk image...
 	@rm -f $(OUTPUT_FOLDER)/$(DISK_NAME).bin
 	@qemu-img create -f raw $(OUTPUT_FOLDER)/$(DISK_NAME).bin 16M
@@ -256,6 +295,10 @@ insert-files: inserter user-shell clock hello donut game
 	@echo Inserting Game Tebak Angka...
 	@$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/game 1 $(OUTPUT_FOLDER)/$(DISK_NAME).bin
 
+	@echo Inserting RING 0...
+	@$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/ring0 1 $(OUTPUT_FOLDER)/$(DISK_NAME).bin
+	@$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/ring0.dat 1 $(OUTPUT_FOLDER)/$(DISK_NAME).bin
+
 # --- TESTS ---
 
 # Unit test filesystem driver di host (AddressSanitizer + UBSan)
@@ -267,6 +310,14 @@ test-fs:
 		-o $(OUTPUT_FOLDER)/fs_test
 	@$(OUTPUT_FOLDER)/fs_test
 
+# Logika RING 0 di host (AddressSanitizer + UBSan); bot memainkan semua level sampai tamat.
+# -m32 supaya fixed-point memakai kode assembly yang sama dengan di tapOS
+test-ring0: ring0-assets
+	@gcc -m32 -g -O2 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+		-I$(SOURCE_FOLDER) tests/ring0_test.c \
+		$(filter-out $(SOURCE_FOLDER)/ring0/platform.c,$(RING0_SRCS)) -lm -o $(OUTPUT_FOLDER)/ring0_test
+	@$(OUTPUT_FOLDER)/ring0_test $(OUTPUT_FOLDER)/ring0.dat
+
 # Program yang sengaja crash, hanya dimasukkan ke disk khusus test
 $(OUTPUT_FOLDER)/crash: tests/programs/crash.c $(SOURCE_FOLDER)/crt0.s $(SOURCE_FOLDER)/user-linker.ld
 	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o $(OUTPUT_FOLDER)/crt0-test.o
@@ -274,12 +325,33 @@ $(OUTPUT_FOLDER)/crash: tests/programs/crash.c $(SOURCE_FOLDER)/crt0.s $(SOURCE_
 	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
 		$(OUTPUT_FOLDER)/crt0-test.o $(OUTPUT_FOLDER)/crash.o -o $@
 
-# End-to-end: boot di QEMU headless, ketik perintah, cek output (butuh python3)
-test-e2e: build $(OUTPUT_FOLDER)/crash
-	@cp $(OUTPUT_FOLDER)/$(DISK_NAME).bin $(OUTPUT_FOLDER)/test-$(DISK_NAME).bin
-	@$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/crash 1 $(OUTPUT_FOLDER)/test-$(DISK_NAME).bin > /dev/null
-	@python3 tests/e2e.py $(OUTPUT_FOLDER)/$(ISO_NAME).iso $(OUTPUT_FOLDER)/test-$(DISK_NAME).bin
+# Program penguji grafis, keyboard event, speaker, dan alokasi memori
+$(OUTPUT_FOLDER)/gfxtest: tests/programs/gfxtest.c $(SOURCE_FOLDER)/crt0.s $(SOURCE_FOLDER)/user-linker.ld
+	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o $(OUTPUT_FOLDER)/crt0-gfxtest.o
+	@$(CC) $(CFLAGS) -fno-pie tests/programs/gfxtest.c -o $(OUTPUT_FOLDER)/gfxtest.o
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
+		$(OUTPUT_FOLDER)/crt0-gfxtest.o $(OUTPUT_FOLDER)/gfxtest.o -o $@
 
-test: test-fs test-e2e
+# End-to-end: boot di QEMU headless, ketik perintah, cek output (butuh python3).
+# Tiga bagian yang tidak saling bergantung, dijalankan bersamaan dengan disk masing-masing
+E2E_PARTS = files processes game
 
-.PHONY: all run run-persist run-nodbg build clean kernel iso disk inserter user-shell clock hello donut game insert-files test test-fs test-e2e
+test-e2e: build $(OUTPUT_FOLDER)/crash $(OUTPUT_FOLDER)/gfxtest
+	@for part in $(E2E_PARTS); do \
+		cp $(OUTPUT_FOLDER)/$(DISK_NAME).bin $(OUTPUT_FOLDER)/test-$$part.bin; \
+		$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/crash 1 $(OUTPUT_FOLDER)/test-$$part.bin > /dev/null; \
+		$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/gfxtest 1 $(OUTPUT_FOLDER)/test-$$part.bin > /dev/null; \
+	done
+	@$(MAKE) --no-print-directory -j3 -k $(addprefix test-e2e-,$(E2E_PARTS))
+
+test-e2e-files test-e2e-processes: test-e2e-%:
+	@python3 tests/e2e.py $(OUTPUT_FOLDER)/$(ISO_NAME).iso $(OUTPUT_FOLDER)/test-$*.bin $* \
+		> $(OUTPUT_FOLDER)/e2e-$*.log 2>&1; status=$$?; cat $(OUTPUT_FOLDER)/e2e-$*.log; exit $$status
+
+test-e2e-game:
+	@python3 tests/e2e_game.py $(OUTPUT_FOLDER)/$(ISO_NAME).iso $(OUTPUT_FOLDER)/test-game.bin \
+		> $(OUTPUT_FOLDER)/e2e-game.log 2>&1; status=$$?; cat $(OUTPUT_FOLDER)/e2e-game.log; exit $$status
+
+test: test-fs test-ring0 test-e2e
+
+.PHONY: all run run-persist run-nodbg run-nodbg-persist build clean kernel iso disk inserter user-shell clock hello donut game ring0 ring0-assets insert-files test test-fs test-ring0 test-e2e test-e2e-files test-e2e-processes test-e2e-game

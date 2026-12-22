@@ -59,4 +59,10 @@ void framebuffer_clear(void);
 
 void framebuffer_puts_at(uint8_t row, uint8_t col, const char* str, uint8_t fg, uint8_t bg);
 void framebuffer_write_buffer(uint8_t *buffer);
+
+/** Scroll the text screen up by one line, the last line becomes empty */
+void framebuffer_scroll_up(void);
+
+/** Redraw the console from its RAM copy (called when graphics mode ends) */
+void framebuffer_restore(void);
 #endif

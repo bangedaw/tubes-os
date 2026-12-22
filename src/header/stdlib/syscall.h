@@ -37,8 +37,41 @@ enum SyscallNumber {
     SYSCALL_CURSOR_MOVE       = 24, // ebx = (int32_t) delta, moves the text cursor without erasing
     SYSCALL_GETPID            = 25, // ebx = uint32_t* pid of the caller
     SYSCALL_SET_FOREGROUND    = 26, // ebx = pid that receives Ctrl+C (0 = none)
+    SYSCALL_VIDEO_SET_MODE    = 27, // ebx = VIDEO_MODE_*, ecx = int8_t* result (0 = ok, -1 = not the foreground process / screen taken)
+    SYSCALL_VIDEO_BLIT        = 28, // ebx = uint8_t[VIDEO_FRAME_SIZE], one palette index per pixel
+    SYSCALL_VIDEO_PALETTE     = 29, // ebx = uint8_t[VIDEO_PALETTE_SIZE], (r, g, b) 0..63 per colour
+    SYSCALL_KEYBOARD_RAW      = 30, // ebx = 1 on / 0 off, ecx = int8_t* result (0 = ok, -1 = not the foreground process)
+    SYSCALL_KEY_EVENT         = 31, // ebx = uint16_t* next KEY_EVENT_* value (0 = none), needs KEYBOARD_RAW
+    SYSCALL_SPEAKER_SET       = 32, // ebx = frequency Hz (0 = silence). Returns at once, the tone keeps playing
+    SYSCALL_PAGE_ALLOC        = 33, // ebx = uint32_t* address of 4 MiB of zeroed memory (0 = none left)
+    SYSCALL_MOUSE_READ        = 34, // ebx = struct MouseState*, movement since the last call. Needs KEYBOARD_RAW, otherwise 0
     SYSCALL_COUNT
 };
+
+// SYSCALL_MOUSE_READ result
+struct MouseState {
+    int32_t  dx;      // right = positive
+    int32_t  dy;      // down = positive
+    uint32_t buttons; // bit 0 left, bit 1 right, bit 2 middle
+};
+
+/*
+ * SYSCALL_KEY_EVENT value: bits 0-6 = scancode (set 1), bit 7 = extended key (0xE0
+ * prefix, e.g. the arrow keys), bit 8 = 1 pressed / 0 released. Holding a key repeats
+ * the "pressed" event. KEY_EVENT_OVERFLOW: events were lost, assume all keys are up.
+ */
+#define KEY_EVENT_CODE_MASK 0x00FF
+#define KEY_EVENT_PRESSED   0x0100
+#define KEY_EVENT_OVERFLOW  0xFFFF
+
+// SYSCALL_VIDEO_SET_MODE modes. The text console returns automatically when the process exits
+#define VIDEO_MODE_TEXT     0
+#define VIDEO_MODE_GRAPHICS 1 // 320x200, 256 colours
+
+#define VIDEO_WIDTH        320
+#define VIDEO_HEIGHT       200
+#define VIDEO_FRAME_SIZE   (VIDEO_WIDTH * VIDEO_HEIGHT)
+#define VIDEO_PALETTE_SIZE (256 * 3)
 
 // SYSCALL_GETCHAR flags
 #define GETCHAR_BLOCKING 0x1 // sleep until a key is pressed instead of returning 0

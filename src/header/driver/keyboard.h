@@ -6,7 +6,10 @@
 #include "../stdlib/string.h"
 
 #define KEYBOARD_DATA_PORT 0x60
+#define KEYBOARD_STATUS_PORT 0x64
+#define KEYBOARD_STATUS_FROM_MOUSE 0x20
 #define KEYBOARD_BUFFER_SIZE 256
+#define KEYBOARD_RAW_BUFFER_SIZE 128
 
 // Scancode untuk tombol modifier
 #define SCANCODE_LSHIFT_PRESSED  0x2A
@@ -17,6 +20,7 @@
 #define SCANCODE_CTRL_RELEASED   0x9D
 #define SCANCODE_CAPSLOCK        0x3A
 #define SCANCODE_EXTENDED_PREFIX 0xE0
+#define SCANCODE_C_PRESSED       0x2E
 
 // Extended scancodes (sent after the 0xE0 prefix)
 #define SCANCODE_EXT_ARROW_UP    0x48
@@ -57,6 +61,12 @@ struct KeyboardDriverState {
     char buffer[KEYBOARD_BUFFER_SIZE];
     uint16_t read_index;
     uint16_t write_index;
+
+    // Raw mode: press / release events go to one process instead of the ASCII buffer
+    uint32_t raw_owner; // pid, 0 = raw mode off
+    uint16_t raw_buffer[KEYBOARD_RAW_BUFFER_SIZE];
+    uint16_t raw_read_index;
+    uint16_t raw_write_index;
 } __attribute__((packed));
 
 
@@ -82,6 +92,16 @@ void keyboard_set_ctrl_c_intercept(bool enable);
 
 // true (sekali) jika ada Ctrl+C yang di-intercept dan belum diproses
 bool keyboard_take_ctrl_c(void);
+
+/**
+ * Raw mode: pid receives every key press AND release (KEY_EVENT_* in syscall.h).
+ * Pending input is discarded when the mode is switched on or off.
+ * @return false if another process already uses raw mode
+ */
+bool keyboard_raw_acquire(uint32_t pid);
+bool keyboard_raw_owned_by(uint32_t pid);
+void keyboard_raw_release(uint32_t pid); // no-op if pid does not own raw mode
+uint16_t keyboard_raw_next_event(uint32_t pid); // 0 = no event
 
 /* -- Keyboard Interrupt Service Routine -- */
 

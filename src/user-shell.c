@@ -497,7 +497,7 @@ void find_recursive(uint32_t current_inode, char* current_path, char* target_nam
 const char* BUILTIN_CMDS[] = {
     "ls", "cd", "cat", "mkdir", "rm", "cp", "mv", "find", "grep",
     "clear", "ps", "clock", "kill", "exec", "export", "shutdown",
-    "help", "badapple", "donut", "sh", "music", "game", "jobs", "echo"
+    "help", "badapple", "donut", "sh", "music", "game", "ring0", "jobs", "echo"
 };
 
 // Computed from the array so adding a command can never desync the count again
@@ -954,6 +954,7 @@ void cmd_help() {
     
     puts("\nSpecial:\n", DIR_COLOR);
     puts("  badapple, donut - Play animation (q to quit)\n", OUTPUT_COLOR);
+    puts("  ring0 [level]   - First-person shooter (Esc for the menu)\n", OUTPUT_COLOR);
     puts("  music, game     - Imperial March / guess number\n", OUTPUT_COLOR);
     puts("Keys: Up/Down history, Tab complete, Ctrl+C stop/cancel\n", 0x08);
 }
