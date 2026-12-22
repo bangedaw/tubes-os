@@ -100,45 +100,45 @@ Nilai 0 aman dipakai sebagai "kosong" karena scancode 0 tidak dipakai tombol apa
 
 ### K1. Driver video (`src/driver/video.c`, `header/driver/video.h`)
 
-- [ ] Tabel register untuk mode 13h dan mode teks 03h: Misc, Sequencer, CRTC, Graphics, Attribute.
-- [ ] `video_set_mode()`. Buka proteksi CRTC (register `0x11` bit 7) sebelum menulis.
-- [ ] Simpan **font** (plane 2, 256 x 32 byte) dan **palet DAC** sebelum masuk mode grafis, lalu pulihkan saat kembali. Mode 13h menimpa keduanya; tanpa ini teks shell menjadi rusak.
-- [ ] `video_blit()` dengan `rep movsd`, karena `memcpy` sekarang menyalin per byte.
-- [ ] Catat PID pemilik layar. Syscall 28 dan 29 dari proses lain diabaikan.
+- [x] Tabel register untuk mode 13h dan mode teks 03h: Misc, Sequencer, CRTC, Graphics, Attribute.
+- [x] `video_set_mode()`. Buka proteksi CRTC (register `0x11` bit 7) sebelum menulis.
+- [x] Simpan **font** (plane 2, 256 x 32 byte) dan **palet DAC** sebelum masuk mode grafis, lalu pulihkan saat kembali. Mode 13h menimpa keduanya; tanpa ini teks shell menjadi rusak.
+- [x] `video_blit()` dengan `rep movsd`, karena `memcpy` sekarang menyalin per byte.
+- [x] Catat PID pemilik layar. Syscall 28 dan 29 dari proses lain diabaikan.
 
 ### K2. Shadow buffer teks (`src/framebuffer.c`, `src/kernel.c`)
 
-- [ ] Semua output teks ditulis ke buffer 4000 byte di RAM, dan diteruskan ke `0xB8000` hanya saat mode teks.
-- [ ] Ubah `scroll_screen` di `kernel.c`, yang sekarang mengakses memori VGA langsung.
-- [ ] Saat kembali ke mode teks, salin shadow ke layar.
+- [x] Semua output teks ditulis ke buffer 4000 byte di RAM, dan diteruskan ke `0xB8000` hanya saat mode teks.
+- [x] Ubah `scroll_screen` di `kernel.c`, yang sekarang mengakses memori VGA langsung.
+- [x] Saat kembali ke mode teks, salin shadow ke layar.
 
 Dengan ini isi terminal kembali seperti semula, `clock` di background tidak mengganggu game, dan
 pesan "Process killed" yang dicetak saat mode grafis tetap terbaca sesudahnya.
 
 ### K3. Keyboard mode event (`src/keyboard.c`)
 
-- [ ] Antrean 128 event. Tombol ditekan **dan** dilepas dicatat, termasuk panah.
-- [ ] Saat mode ini aktif, ASCII tidak dimasukkan ke buffer lama, supaya "wwwaaa" tidak muncul di prompt setelah keluar.
-- [ ] Status Ctrl dan Shift tetap dilacak. Ctrl+C tetap menghentikan game.
-- [ ] Reset status modifier dan kosongkan antrean saat berpindah mode.
+- [x] Antrean 128 event. Tombol ditekan **dan** dilepas dicatat, termasuk panah.
+- [x] Saat mode ini aktif, ASCII tidak dimasukkan ke buffer lama, supaya "wwwaaa" tidak muncul di prompt setelah keluar.
+- [x] Status Ctrl dan Shift tetap dilacak. Ctrl+C tetap menghentikan game.
+- [x] Reset status modifier dan kosongkan antrean saat berpindah mode.
 
 ### K4. Speaker tanpa menunggu (`src/driver/speaker.c`)
 
-- [ ] `SPEAKER_SET` memanggil `speaker_play_sound` atau `speaker_nosound`, lalu langsung kembali.
-- [ ] Tolak frekuensi di bawah 20 Hz, seperti pada `speaker_tone`.
+- [x] `SPEAKER_SET` memanggil `speaker_play_sound` atau `speaker_nosound`, lalu langsung kembali.
+- [x] Tolak frekuensi di bawah 20 Hz, seperti pada `speaker_tone`.
 
 ### K5. Halaman memori tambahan (`src/interrupt.c`, `src/process/process.c`)
 
-- [ ] Map frame 4 MiB mulai alamat `0x00400000`, isi nol, lalu catat di `virtual_addr_used`.
-- [ ] Batasi dengan `PROCESS_PAGE_FRAME_COUNT_MAX` (8).
+- [x] Map frame 4 MiB mulai alamat `0x00400000`, isi nol, lalu catat di `virtual_addr_used`.
+- [x] Batasi dengan `PROCESS_PAGE_FRAME_COUNT_MAX` (8).
 
 `free_address_space` dan `user_page_owned` sudah membaca daftar yang sama, jadi pembebasan memori
 dan validasi pointer ikut bekerja tanpa kode tambahan.
 
 ### K6. Pembersihan saat proses berakhir (`src/process/process.c`)
 
-- [ ] `process_exit` melepas layar, mode keyboard, dan speaker milik PID tersebut.
-- [ ] `kernel_panic` memaksa mode teks sebelum mencetak pesan.
+- [x] `process_exit` melepas layar, mode keyboard, dan speaker milik PID tersebut.
+- [x] `kernel_panic` memaksa mode teks sebelum mencetak pesan.
 
 Ini berlaku untuk semua jalur keluar: normal, Ctrl+C, `kill`, dan crash. **K6 wajib selesai
 bersama K1**, karena tanpa itu satu crash membuat terminal tidak bisa dipakai.
@@ -166,35 +166,35 @@ tools/ring0/
 
 ### G1. Fondasi
 
-- [ ] Target `ring0` di `Makefile` dengan `-O2 -fno-tree-loop-distribute-patterns`. Target lain tidak diubah.
-- [ ] `user-linker.ld`: tambahkan `.text.*`, `.data.*`, dan `.bss.*`. Dengan `-O2`, `main` dipindahkan GCC ke `.text.startup`, yang belum disebut di linker script.
-- [ ] `fx_mul` lewat `int64_t`; `fx_div` lewat instruksi `idivl` dengan pemeriksaan pembagi nol dan overflow.
-- [ ] Game loop 40 Hz dengan batas maksimal 4 langkah logika per frame.
+- [x] Target `ring0` di `Makefile` dengan `-O2 -fno-tree-loop-distribute-patterns`. Target lain tidak diubah.
+- [x] `user-linker.ld`: tambahkan `.text.*`, `.data.*`, dan `.bss.*`. Dengan `-O2`, `main` dipindahkan GCC ke `.text.startup`, yang belum disebut di linker script.
+- [x] `fx_mul` lewat `int64_t`; `fx_div` lewat instruksi `idivl` dengan pemeriksaan pembagi nol dan overflow.
+- [x] Game loop 40 Hz dengan batas maksimal 4 langkah logika per frame.
 
 ### G2. Renderer
 
-- [ ] Dinding: DDA per kolom, jarak tegak lurus (tanpa efek fisheye), tekstur 64x64.
-- [ ] Lantai dan langit-langit: digambar per baris.
-- [ ] Sprite: diurutkan dari jauh ke dekat, dipotong dengan z-buffer 320 kolom.
-- [ ] Cahaya: tabel 32 tingkat x 256 warna, semakin jauh semakin gelap.
-- [ ] Pintu geser dan sprite senjata pemain.
-- [ ] Area pandang 320x168, HUD 320x32.
+- [x] Dinding: DDA per kolom, jarak tegak lurus (tanpa efek fisheye), tekstur 64x64.
+- [x] Lantai dan langit-langit: digambar per baris.
+- [x] Sprite: diurutkan dari jauh ke dekat, dipotong dengan z-buffer 320 kolom.
+- [x] Cahaya: tabel 32 tingkat x 256 warna, semakin jauh semakin gelap.
+- [x] Pintu geser dan sprite senjata pemain.
+- [x] Area pandang 320x168, HUD 320x32.
 
 ### G3. Dunia dan gameplay
 
-- [ ] Tabrakan per sumbu, supaya pemain meluncur di sepanjang dinding.
-- [ ] Musuh: diam, mengejar, menyerang, kesakitan, mati. Aktif saat melihat atau mendengar pemain.
-- [ ] Tembakan hitscan dan proyektil.
-- [ ] Pickup, kunci `r/w/x`, tombol keluar, statistik akhir level.
-- [ ] Mekanik Tahan Posisi beserta indikatornya di HUD.
-- [ ] Menu, jeda, layar kalah, layar menang.
+- [x] Tabrakan per sumbu, supaya pemain meluncur di sepanjang dinding.
+- [x] Musuh: diam, mengejar, menyerang, kesakitan, mati. Aktif saat melihat atau mendengar pemain.
+- [x] Tembakan hitscan dan proyektil.
+- [x] Pickup, kunci `r/w/x`, tombol keluar, statistik akhir level.
+- [x] Mekanik Tahan Posisi beserta indikatornya di HUD.
+- [x] Menu, jeda, layar kalah, layar menang.
 
 ### G4. Aset
 
-- [ ] `mkassets.py` memakai library standar Python saja, karena CI tidak memasang Pillow.
-- [ ] Tekstur dibuat prosedural (panel, jalur sirkuit, ventilasi). Sprite dari grid piksel berbasis teks.
-- [ ] Format `ring0.dat`: magic, versi, jumlah entri, tabel (nama, offset, ukuran), lalu data. Offset dan ukuran diperiksa saat dibaca.
-- [ ] Peta berupa teks, contohnya:
+- [x] `mkassets.py` memakai library standar Python saja, karena CI tidak memasang Pillow.
+- [x] Tekstur dibuat prosedural (panel, jalur sirkuit, ventilasi). Sprite dari grid piksel berbasis teks.
+- [x] Format `ring0.dat`: magic, versi, jumlah entri, tabel (nama, offset, ukuran), lalu data. Offset dan ukuran diperiksa saat dibaca.
+- [x] Peta berupa teks, contohnya:
 
 ```
 ################
@@ -205,12 +205,12 @@ tools/ring0/
 P pemain   D pintu   o Orphan   r kunci r   w pintu terkunci w
 ```
 
-- [ ] Validasi saat build: peta tertutup dinding, tepat satu `P`, dan jalan keluar bisa dicapai dengan kunci yang tersedia.
+- [x] Validasi saat build: peta tertutup dinding, tepat satu `P`, dan jalan keluar bisa dicapai dengan kunci yang tersedia.
 
 ### G5. Suara
 
-- [ ] PC speaker hanya punya satu suara, jadi pakai prioritas: efek penting menimpa efek biasa, dan efek menimpa musik.
-- [ ] Melodi orisinal pendek per level, maju satu langkah tiap tick logika.
+- [x] PC speaker hanya punya satu suara, jadi pakai prioritas: efek penting menimpa efek biasa, dan efek menimpa musik.
+- [x] Melodi orisinal pendek per level, maju satu langkah tiap tick logika.
 
 ### Kontrol
 
@@ -241,7 +241,7 @@ Setiap tahap menghasilkan sesuatu yang bisa dijalankan. Ukuran bersifat relatif.
 | **M5** Bisa dimainkan | G3, HUD | L | Level 1 bisa dimenangkan dan dikalahkan |
 | **M6** Konten | 3 level, bos, G5, menu | L | Game tamat dari awal sampai akhir |
 | **M7** Penyelesaian | Test, README, tuning | M | CI hijau |
-| **M8** Opsional | Mouse PS/2, simpan progres, renderer sector/portal | L | - |
+| **M8** Opsional | Mouse PS/2 dan simpan progres (selesai), renderer sector/portal (tidak dikerjakan) | L | - |
 
 Jika waktu terbatas, **M1 sampai M5 sudah menjadi game utuh** dengan satu level.
 
@@ -263,18 +263,18 @@ bersamaan. Jalur A dan B sama-sama mengubah `interrupt.c` dan `syscall.h`, jadi 
 
 **Di host (cepat, tanpa QEMU)**, dengan ASan dan UBSan seperti `test-fs`:
 
-- [ ] Fixed-point, tabrakan, line of sight, dan logika musuh.
-- [ ] Pembaca `ring0.dat` dengan file rusak atau terpotong.
-- [ ] Render satu frame dari posisi tetap, bandingkan checksum-nya.
+- [x] Fixed-point, tabrakan, line of sight, dan logika musuh.
+- [x] Pembaca `ring0.dat` dengan file rusak atau terpotong.
+- [x] Render dari posisi yang sama dua kali menghasilkan gambar yang sama. Checksum tetap tidak dipakai, karena berubah setiap kali tekstur diedit.
 
 **Di QEMU**, menambah `tests/e2e.py`:
 
-- [ ] `screendump` ke PPM. Sudah diuji: berfungsi dengan `-display none` di QEMU 8.2.2.
-- [ ] Game tampil: ukuran gambar berubah dan jumlah warna unik melewati batas tertentu.
-- [ ] Menahan `W` mengubah gambar (`sendkey` menerima durasi tahan).
-- [ ] Setelah keluar lewat menu, Ctrl+C, dan crash: isi terminal sama seperti sebelumnya, dan font dibandingkan lewat `screendump`.
-- [ ] Menjalankan game 20 kali tidak membocorkan memori.
-- [ ] `clock` tetap berjalan di background dan tidak merusak layar game.
+- [x] `screendump` ke PPM. Sudah diuji: berfungsi dengan `-display none` di QEMU 8.2.2.
+- [x] Game tampil: ukuran gambar berubah dan jumlah warna unik melewati batas tertentu.
+- [x] Menahan `W` mengubah gambar (`sendkey` menerima durasi tahan).
+- [x] Setelah keluar lewat menu, Ctrl+C, dan crash: isi terminal sama seperti sebelumnya, dan font dibandingkan lewat `screendump`.
+- [x] Menjalankan game 20 kali tidak membocorkan memori.
+- [x] `clock` tetap berjalan di background dan tidak merusak layar game.
 
 Harness membaca teks dari `0xB8000`, jadi `screen()` hanya berlaku saat mode teks.
 

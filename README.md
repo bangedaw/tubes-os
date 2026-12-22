@@ -37,6 +37,7 @@
   - [Kernel & System](#-kernel--system)
   - [Filesystem](#-filesystem)
   - [User Shell](#-user-shell)
+- [RING 0: Tahan Posisi](#-ring-0-tahan-posisi)
 - [Cara Build & Run](#-cara-build--run)
 
 ---
@@ -97,6 +98,9 @@ Berikut adalah daftar fitur yang telah diimplementasikan dalam tapOS:
 * **System Calls**: Interface penghubung antara user program dan kernel, di-*dispatch* lewat tabel syscall. Nomor syscall didefinisikan sekali di `src/header/stdlib/syscall.h` dan dipakai bersama kernel & semua program user. Setiap pointer dari user divalidasi agar program tidak bisa membuat kernel menulis ke memori kernel.
 * **Serial Console (COM1)**: Seluruh output console dan log kernel (`klog`) juga dikirim ke serial port, sehingga bisa dibaca di terminal host.
 
+* **Mode Grafis**: Driver VGA 320x200 dengan 256 warna. Terminal (teks, font, palet) dipulihkan otomatis saat program selesai, dihentikan Ctrl+C, maupun crash.
+* **Input & Suara untuk Game**: Event tombol ditekan/dilepas, mouse PS/2, PC speaker tanpa menunggu, dan halaman memori tambahan 4 MiB. Semuanya dilepas kernel saat proses berakhir.
+
 ### 🗄️ Filesystem (The Vice-Leader)
 > *Menjaga data tetap terorganisir dan aman.*
 * **EXT2 Support**: Driver untuk membaca dan menulis filesystem EXT2 (8 *block group* x 4096 block, seluruh 16 MB disk terpakai).
@@ -149,6 +153,7 @@ Berikut adalah senjata (command) yang bisa kamu gunakan di terminal **tapOS**:
 | `donut` | 🍩 Menampilkan animasi Donut 3D berputar menggunakan matematika *fixed-point*. Tekan `q` untuk keluar. |
 | `music` | 🎵 Memutar lagu kebanggaan **"Imperial March"** menggunakan PC Speaker. Tekan `q` untuk berhenti. |
 | `game` | 🎲 Game tebak angka 1-100. Ketik `q` untuk keluar. |
+| `ring0 [level]` | 🔫 **RING 0: Tahan Posisi**, game FPS 3D orisinal. Lihat [RING 0](#-ring-0-tahan-posisi). |
 
 ### ⌨️ Shortcut Keyboard
 | Tombol | 📝 Fungsi |
@@ -161,9 +166,32 @@ Berikut adalah senjata (command) yang bisa kamu gunakan di terminal **tapOS**:
 
 ---
 
+## 🔫 RING 0: Tahan Posisi
+
+Game *first-person shooter* orisinal yang ditulis dari nol untuk tapOS: tanpa library, tanpa FPU, dengan karakter, gambar, level, dan musik sendiri. Turun dari Ring 3 ke Ring 0 lewat tiga level, lalu hapus **The Bloatware**.
+
+| Tombol | Fungsi |
+| :--- | :--- |
+| `W` `A` `S` `D` | Bergerak |
+| `←` `→` / mouse | Berputar |
+| `Spasi` / klik kiri | Menembak |
+| `E` | Membuka pintu, memakai tombol keluar |
+| `1` `2` `3` | Ganti alat: Poke, Interrupt, Burst |
+| `Tab` | Peta |
+| `M` | Musik mati/nyala |
+| `Esc` | Jeda dan menu |
+
+**Tahan Posisi**: diam selama 1,5 detik, dan tembakan berikutnya tiga kali lebih kuat.
+
+Progres disimpan di `/ring0.sav` setiap mulai level baru. `ring0 2` langsung membuka level 2. `make run-nodbg` membuat ulang disk; setelah build pertama, pakai `make run-nodbg-persist` agar progres tidak hilang.
+
+Kode game ada di `src/ring0/` (hanya `platform.c` yang memanggil tapOS). Gambar, font, dan peta ada di `tools/ring0/` dan dirakit menjadi `ring0.dat` saat build; peta berupa teks biasa sehingga mudah diubah.
+
+---
+
 ## 🚀 Cara Build & Run
 
-Pastikan Anda memiliki *dependencies* berikut: `gcc` (dengan dukungan `-m32`), `nasm`, `make`, `genisoimage`, `qemu-img`, dan `qemu-system-i386`.
+Pastikan Anda memiliki *dependencies* berikut: `gcc` (dengan dukungan `-m32`), `nasm`, `make`, `genisoimage`, `python3`, `qemu-img`, dan `qemu-system-i386`.
 
 1.  **Clean System**
 
@@ -187,8 +215,9 @@ Pastikan Anda memiliki *dependencies* berikut: `gcc` (dengan dukungan `-m32`), `
 
     ```bash
     make test-fs    # unit test filesystem di host (AddressSanitizer + UBSan)
-    make test-e2e   # boot tapOS di QEMU headless, ketik perintah, cek output (butuh python3)
-    make test       # keduanya
+    make test-ring0 # logika RING 0 di host; bot memainkan semua level sampai tamat
+    make test-e2e   # boot tapOS di QEMU headless, ketik perintah, cek output (3 bagian paralel)
+    make test       # semuanya
     ```
 
     Test yang sama dijalankan otomatis oleh GitHub Actions (`.github/workflows/ci.yml`) di setiap push ke `main` dan setiap pull request.
