@@ -90,6 +90,11 @@ static void read_input(void) {
         if (pressed && !input.down[code]) input.hit[code] = 1; // ignore keyboard auto-repeat
         input.down[code] = pressed;
     }
+
+    struct MouseState mouse = {0};
+    syscall(SYSCALL_MOUSE_READ, (uint32_t) &mouse, 0, 0);
+    input.mouse_dx = mouse.dx;
+    input.mouse_fire = mouse.buttons & 1;
 }
 
 int main(int argc, char **argv) {
@@ -112,6 +117,9 @@ int main(int argc, char **argv) {
     if (!acquire(SYSCALL_KEYBOARD_RAW, 1) || !acquire(SYSCALL_VIDEO_SET_MODE, VIDEO_MODE_GRAPHICS)) {
         return fail("must run in the foreground");
     }
+
+    struct MouseState discard; // whatever was moved before the game started
+    syscall(SYSCALL_MOUSE_READ, (uint32_t) &discard, 0, 0);
 
     // The logic runs at a fixed 40 steps per second, drawing as often as there is time for it
     uint32_t next_tick = uptime();

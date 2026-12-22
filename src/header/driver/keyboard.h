@@ -6,6 +6,8 @@
 #include "../stdlib/string.h"
 
 #define KEYBOARD_DATA_PORT 0x60
+#define KEYBOARD_STATUS_PORT 0x64
+#define KEYBOARD_STATUS_FROM_MOUSE 0x20
 #define KEYBOARD_BUFFER_SIZE 256
 #define KEYBOARD_RAW_BUFFER_SIZE 128
 
@@ -97,6 +99,7 @@ bool keyboard_take_ctrl_c(void);
  * @return false if another process already uses raw mode
  */
 bool keyboard_raw_acquire(uint32_t pid);
+bool keyboard_raw_owned_by(uint32_t pid);
 void keyboard_raw_release(uint32_t pid); // no-op if pid does not own raw mode
 uint16_t keyboard_raw_next_event(uint32_t pid); // 0 = no event
 

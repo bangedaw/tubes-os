@@ -101,6 +101,8 @@ static void keyboard_handle_ascii(uint8_t scancode) {
 }
 
 void keyboard_isr(void) {
+    // The mouse shares the data port: leave its bytes to mouse_isr
+    if (in(KEYBOARD_STATUS_PORT) & KEYBOARD_STATUS_FROM_MOUSE) return;
     uint8_t scancode = in(KEYBOARD_DATA_PORT);
 
     if (scancode == SCANCODE_EXTENDED_PREFIX) {
@@ -146,6 +148,10 @@ bool keyboard_raw_acquire(uint32_t pid) {
     keyboard_state.raw_owner = pid;
     keyboard_discard_input();
     return true;
+}
+
+bool keyboard_raw_owned_by(uint32_t pid) {
+    return keyboard_state.raw_owner != 0 && keyboard_state.raw_owner == pid;
 }
 
 void keyboard_raw_release(uint32_t pid) {

@@ -10,6 +10,7 @@
 #include "header/driver/speaker.h"
 #include "header/driver/serial.h"
 #include "header/driver/video.h"
+#include "header/driver/mouse.h"
 #include "header/stdlib/syscall.h"
 
 extern void kernel_putchar(char c, uint8_t color);
@@ -213,6 +214,11 @@ void main_interrupt_handler(struct InterruptFrame frame) {
             keyboard_isr();
             pic_ack(IRQ_KEYBOARD); // ACK untuk Hardware IRQ
             if (keyboard_take_ctrl_c()) deliver_ctrl_c(&frame);
+            break;
+
+        case PIC1_OFFSET + IRQ_MOUSE:
+            mouse_isr();
+            pic_ack(IRQ_MOUSE);
             break;
 
         // Default handler untuk IRQ lain
@@ -569,6 +575,14 @@ static void sys_speaker_set(struct CPURegister *regs) {
     speaker_set(current_pid(), ARG_EBX);
 }
 
+static void sys_mouse_read(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(struct MouseState)));
+    struct MouseState state;
+    mouse_read(&state);
+    if (!keyboard_raw_owned_by(current_pid())) memset(&state, 0, sizeof(state));
+    *((struct MouseState*) ARG_EBX) = state;
+}
+
 static void sys_page_alloc(struct CPURegister *regs) {
     REQUIRE_USER(user_buffer_valid(ARG_EBX, sizeof(uint32_t)));
     *((uint32_t*) ARG_EBX) = (uint32_t) process_allocate_page(process_get_current_running_pcb());
@@ -609,6 +623,7 @@ static const SyscallHandler syscall_table[SYSCALL_COUNT] = {
     [SYSCALL_KEY_EVENT]         = sys_key_event,
     [SYSCALL_SPEAKER_SET]       = sys_speaker_set,
     [SYSCALL_PAGE_ALLOC]        = sys_page_alloc,
+    [SYSCALL_MOUSE_READ]        = sys_mouse_read,
 };
 
 void syscall_handler(struct InterruptFrame frame) {

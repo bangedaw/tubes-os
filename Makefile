@@ -38,6 +38,7 @@ KERNEL_OBJS = $(OUTPUT_FOLDER)/kernel-entrypoint.o \
 			  $(OUTPUT_FOLDER)/speaker.o \
 			  $(OUTPUT_FOLDER)/serial.o \
 			  $(OUTPUT_FOLDER)/video.o \
+			  $(OUTPUT_FOLDER)/mouse.o \
 
 
 # Target utama
@@ -62,6 +63,16 @@ run-persist: kernel iso
 
 # Menjalankan QEMU tanpa debug (no gdb). Log kernel & output console muncul di terminal (serial)
 run-nodbg: build
+	qemu-system-i386 \
+		-no-reboot \
+		-serial stdio \
+		-machine pcspk-audiodev=snd0 \
+		-audiodev pa,id=snd0,out.latency=20000 \
+		-drive file=$(OUTPUT_FOLDER)/$(DISK_NAME).bin,format=raw,if=ide,index=0,media=disk \
+		-cdrom $(OUTPUT_FOLDER)/$(ISO_NAME).iso
+
+# Sama seperti run-nodbg, tetapi memakai disk yang sudah ada (file dan progres game tidak hilang)
+run-nodbg-persist: kernel iso
 	qemu-system-i386 \
 		-no-reboot \
 		-serial stdio \
@@ -138,6 +149,9 @@ $(OUTPUT_FOLDER)/serial.o: $(SOURCE_FOLDER)/driver/serial.c
 	@$(CC) $(CFLAGS) $< -o $@
 
 $(OUTPUT_FOLDER)/video.o: $(SOURCE_FOLDER)/driver/video.c
+	@$(CC) $(CFLAGS) $< -o $@
+
+$(OUTPUT_FOLDER)/mouse.o: $(SOURCE_FOLDER)/driver/mouse.c
 	@$(CC) $(CFLAGS) $< -o $@
 
 # Melakukan linking kernel
@@ -318,12 +332,26 @@ $(OUTPUT_FOLDER)/gfxtest: tests/programs/gfxtest.c $(SOURCE_FOLDER)/crt0.s $(SOU
 	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
 		$(OUTPUT_FOLDER)/crt0-gfxtest.o $(OUTPUT_FOLDER)/gfxtest.o -o $@
 
-# End-to-end: boot di QEMU headless, ketik perintah, cek output (butuh python3)
-test-e2e: build $(OUTPUT_FOLDER)/crash
-	@cp $(OUTPUT_FOLDER)/$(DISK_NAME).bin $(OUTPUT_FOLDER)/test-$(DISK_NAME).bin
-	@$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/crash 1 $(OUTPUT_FOLDER)/test-$(DISK_NAME).bin > /dev/null
-	@python3 tests/e2e.py $(OUTPUT_FOLDER)/$(ISO_NAME).iso $(OUTPUT_FOLDER)/test-$(DISK_NAME).bin
+# End-to-end: boot di QEMU headless, ketik perintah, cek output (butuh python3).
+# Tiga bagian yang tidak saling bergantung, dijalankan bersamaan dengan disk masing-masing
+E2E_PARTS = files processes game
+
+test-e2e: build $(OUTPUT_FOLDER)/crash $(OUTPUT_FOLDER)/gfxtest
+	@for part in $(E2E_PARTS); do \
+		cp $(OUTPUT_FOLDER)/$(DISK_NAME).bin $(OUTPUT_FOLDER)/test-$$part.bin; \
+		$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/crash 1 $(OUTPUT_FOLDER)/test-$$part.bin > /dev/null; \
+		$(OUTPUT_FOLDER)/inserter $(OUTPUT_FOLDER)/gfxtest 1 $(OUTPUT_FOLDER)/test-$$part.bin > /dev/null; \
+	done
+	@$(MAKE) --no-print-directory -j3 -k $(addprefix test-e2e-,$(E2E_PARTS))
+
+test-e2e-files test-e2e-processes: test-e2e-%:
+	@python3 tests/e2e.py $(OUTPUT_FOLDER)/$(ISO_NAME).iso $(OUTPUT_FOLDER)/test-$*.bin $* \
+		> $(OUTPUT_FOLDER)/e2e-$*.log 2>&1; status=$$?; cat $(OUTPUT_FOLDER)/e2e-$*.log; exit $$status
+
+test-e2e-game:
+	@python3 tests/e2e_game.py $(OUTPUT_FOLDER)/$(ISO_NAME).iso $(OUTPUT_FOLDER)/test-game.bin \
+		> $(OUTPUT_FOLDER)/e2e-game.log 2>&1; status=$$?; cat $(OUTPUT_FOLDER)/e2e-game.log; exit $$status
 
 test: test-fs test-ring0 test-e2e
 
-.PHONY: all run run-persist run-nodbg build clean kernel iso disk inserter user-shell clock hello donut game ring0 ring0-assets insert-files test test-fs test-ring0 test-e2e
+.PHONY: all run run-persist run-nodbg run-nodbg-persist build clean kernel iso disk inserter user-shell clock hello donut game ring0 ring0-assets insert-files test test-fs test-ring0 test-e2e test-e2e-files test-e2e-processes test-e2e-game

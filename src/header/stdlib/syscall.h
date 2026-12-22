@@ -44,7 +44,15 @@ enum SyscallNumber {
     SYSCALL_KEY_EVENT         = 31, // ebx = uint16_t* next KEY_EVENT_* value (0 = none), needs KEYBOARD_RAW
     SYSCALL_SPEAKER_SET       = 32, // ebx = frequency Hz (0 = silence). Returns at once, the tone keeps playing
     SYSCALL_PAGE_ALLOC        = 33, // ebx = uint32_t* address of 4 MiB of zeroed memory (0 = none left)
+    SYSCALL_MOUSE_READ        = 34, // ebx = struct MouseState*, movement since the last call. Needs KEYBOARD_RAW, otherwise 0
     SYSCALL_COUNT
+};
+
+// SYSCALL_MOUSE_READ result
+struct MouseState {
+    int32_t  dx;      // right = positive
+    int32_t  dy;      // down = positive
+    uint32_t buttons; // bit 0 left, bit 1 right, bit 2 middle
 };
 
 /*

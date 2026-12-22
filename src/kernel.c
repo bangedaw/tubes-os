@@ -16,6 +16,7 @@
 #include "header/cpu/portio.h"
 #include "header/driver/serial.h"
 #include "header/driver/video.h"
+#include "header/driver/mouse.h"
 
 extern void load_gdt(struct GDTR* gdtr);
 extern struct EXT2Superblock superblock;
@@ -211,6 +212,7 @@ void kernel_setup(void) {
     framebuffer_clear();
     framebuffer_set_cursor(0, 0);
     klog("GDT, IDT and PIC initialized");
+    klog(mouse_init() ? "PS/2 mouse enabled" : "no PS/2 mouse");
 
     initialize_filesystem_ext2();
     klog("filesystem mounted: %u/%u blocks free, %u inodes free",
