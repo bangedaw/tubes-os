@@ -37,6 +37,7 @@ KERNEL_OBJS = $(OUTPUT_FOLDER)/kernel-entrypoint.o \
 			  $(OUTPUT_FOLDER)/cmos.o \
 			  $(OUTPUT_FOLDER)/speaker.o \
 			  $(OUTPUT_FOLDER)/serial.o \
+			  $(OUTPUT_FOLDER)/video.o \
 
 
 # Target utama
@@ -134,6 +135,9 @@ $(OUTPUT_FOLDER)/speaker.o: $(SOURCE_FOLDER)/driver/speaker.c
 	@$(CC) $(CFLAGS) $< -o $@
 
 $(OUTPUT_FOLDER)/serial.o: $(SOURCE_FOLDER)/driver/serial.c
+	@$(CC) $(CFLAGS) $< -o $@
+
+$(OUTPUT_FOLDER)/video.o: $(SOURCE_FOLDER)/driver/video.c
 	@$(CC) $(CFLAGS) $< -o $@
 
 # Melakukan linking kernel
@@ -273,6 +277,13 @@ $(OUTPUT_FOLDER)/crash: tests/programs/crash.c $(SOURCE_FOLDER)/crt0.s $(SOURCE_
 	@$(CC) $(CFLAGS) -fno-pie tests/programs/crash.c -o $(OUTPUT_FOLDER)/crash.o
 	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
 		$(OUTPUT_FOLDER)/crt0-test.o $(OUTPUT_FOLDER)/crash.o -o $@
+
+# Program penguji grafis, keyboard event, speaker, dan alokasi memori
+$(OUTPUT_FOLDER)/gfxtest: tests/programs/gfxtest.c $(SOURCE_FOLDER)/crt0.s $(SOURCE_FOLDER)/user-linker.ld
+	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o $(OUTPUT_FOLDER)/crt0-gfxtest.o
+	@$(CC) $(CFLAGS) -fno-pie tests/programs/gfxtest.c -o $(OUTPUT_FOLDER)/gfxtest.o
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
+		$(OUTPUT_FOLDER)/crt0-gfxtest.o $(OUTPUT_FOLDER)/gfxtest.o -o $@
 
 # End-to-end: boot di QEMU headless, ketik perintah, cek output (butuh python3)
 test-e2e: build $(OUTPUT_FOLDER)/crash

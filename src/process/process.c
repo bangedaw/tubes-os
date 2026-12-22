@@ -7,6 +7,7 @@
 #include "header/scheduler/scheduler.h"
 #include "header/driver/serial.h"
 #include "header/driver/keyboard.h"
+#include "header/driver/video.h"
 
 #define PROCESS_ARG_COUNT_MAX  16
 #define PROCESS_ARG_LENGTH_MAX 64
@@ -246,6 +247,9 @@ static void free_address_space(struct ProcessControlBlock *pcb) {
 bool process_exit(uint32_t pid, int32_t exit_code) {
     struct ProcessControlBlock *pcb = process_get(pid);
     if (!process_is_alive(pcb)) return false;
+
+    // Hand back exclusive devices, on every exit path (exit, Ctrl+C, kill, crash)
+    video_release(pid);
 
     free_address_space(pcb);
     pcb->metadata.exit_code = exit_code;

@@ -2,6 +2,7 @@
 
 Keys are typed through the QEMU monitor (sendkey). Output can be read in two ways:
   * screen()  - the 80x25 VGA text buffer, read from guest memory at 0xB8000
+  * screendump() - the actual pixels (text or graphics mode) as (width, height, rgb bytes)
   * serial    - everything the kernel prints is mirrored to COM1, which QEMU writes
                 to a file; unlike the screen it never scrolls away.
 
@@ -47,6 +48,7 @@ class TapOS:
         # Never leave QEMU running (and holding the disk image lock) if a test crashes
         atexit.register(self.close)
         os.set_blocking(self.p.stdout.fileno(), False)
+        self.dump_path = self.serial_path + ".ppm"
         self._read_until_monitor_prompt()
 
     # ------------------------------------------------------------------ monitor
@@ -110,7 +112,27 @@ class TapOS:
     def since(self, mark):
         return self.serial()[mark:]
 
+    def screendump(self, save_as=None):
+        """Screenshot of the emulated display: (width, height, RGB bytes)."""
+        if os.path.exists(self.dump_path):
+            os.unlink(self.dump_path)
+        self.monitor(f"screendump {self.dump_path}")
+        with open(self.dump_path, "rb") as f:
+            data = f.read()
+        magic, size, _depth, pixels = data.split(b"\n", 3)
+        assert magic == b"P6", magic
+        width, height = map(int, size.split())
+        if save_as:
+            with open(save_as, "wb") as f:
+                f.write(data)
+        return width, height, pixels
+
     # ------------------------------------------------------------------ input
+    def hold(self, keys, ms):
+        """Hold a key (or 'w-d' for several at once) for ms milliseconds."""
+        self.monitor(f"sendkey {keys} {ms}")
+        time.sleep(ms / 1000 + 0.05)
+
     def key(self, k, delay=0.03):
         self.monitor(f"sendkey {k}")
         time.sleep(delay)
@@ -166,7 +188,8 @@ class TapOS:
                 pass
             self.p.kill()
         self.p.wait()
-        try:
-            os.unlink(self.serial_path)
-        except OSError:
-            pass
+        for path in (self.serial_path, self.dump_path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass

@@ -9,6 +9,7 @@
 #include "header/stdlib/string.h"
 #include "header/driver/speaker.h"
 #include "header/driver/serial.h"
+#include "header/driver/video.h"
 #include "header/stdlib/syscall.h"
 
 extern void kernel_putchar(char c, uint8_t color);
@@ -160,6 +161,7 @@ static void deliver_ctrl_c(struct InterruptFrame *frame) {
 
 static void kernel_panic(struct InterruptFrame *frame) {
     __asm__ volatile("cli");
+    video_force_text(); // the message must be visible
     uint32_t fault_addr;
     __asm__ volatile("mov %%cr2, %0" : "=r"(fault_addr));
     klog("KERNEL PANIC: %s at eip %p, error %x, cr2 %p", exception_names[frame->int_number],
@@ -518,6 +520,34 @@ static void sys_set_foreground(struct CPURegister *regs) {
     }
 }
 
+static uint32_t current_pid(void) {
+    struct ProcessControlBlock *self = process_get_current_running_pcb();
+    return self != NULL ? self->metadata.pid : 0;
+}
+
+static void sys_video_set_mode(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_ECX, sizeof(int8_t)));
+    uint32_t pid = current_pid();
+    int8_t result = 0;
+    if (ARG_EBX == VIDEO_MODE_GRAPHICS) {
+        // Only the foreground process: a background job must not take over the console
+        if (process_get_foreground() != pid || !video_acquire(pid)) result = -1;
+    } else {
+        video_release(pid);
+    }
+    *((int8_t*) ARG_ECX) = result;
+}
+
+static void sys_video_blit(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, VIDEO_FRAME_SIZE));
+    if (video_owned_by(current_pid())) video_blit((const uint8_t*) ARG_EBX);
+}
+
+static void sys_video_palette(struct CPURegister *regs) {
+    REQUIRE_USER(user_buffer_valid(ARG_EBX, VIDEO_PALETTE_SIZE));
+    if (video_owned_by(current_pid())) video_set_palette((const uint8_t*) ARG_EBX);
+}
+
 static const SyscallHandler syscall_table[SYSCALL_COUNT] = {
     [SYSCALL_READ]              = sys_read,
     [SYSCALL_READ_DIRECTORY]    = sys_read_directory,
@@ -546,6 +576,9 @@ static const SyscallHandler syscall_table[SYSCALL_COUNT] = {
     [SYSCALL_CURSOR_MOVE]       = sys_cursor_move,
     [SYSCALL_GETPID]            = sys_getpid,
     [SYSCALL_SET_FOREGROUND]    = sys_set_foreground,
+    [SYSCALL_VIDEO_SET_MODE]    = sys_video_set_mode,
+    [SYSCALL_VIDEO_BLIT]        = sys_video_blit,
+    [SYSCALL_VIDEO_PALETTE]     = sys_video_palette,
 };
 
 void syscall_handler(struct InterruptFrame frame) {

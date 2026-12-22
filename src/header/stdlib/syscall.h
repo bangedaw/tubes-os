@@ -37,8 +37,20 @@ enum SyscallNumber {
     SYSCALL_CURSOR_MOVE       = 24, // ebx = (int32_t) delta, moves the text cursor without erasing
     SYSCALL_GETPID            = 25, // ebx = uint32_t* pid of the caller
     SYSCALL_SET_FOREGROUND    = 26, // ebx = pid that receives Ctrl+C (0 = none)
+    SYSCALL_VIDEO_SET_MODE    = 27, // ebx = VIDEO_MODE_*, ecx = int8_t* result (0 = ok, -1 = not the foreground process / screen taken)
+    SYSCALL_VIDEO_BLIT        = 28, // ebx = uint8_t[VIDEO_FRAME_SIZE], one palette index per pixel
+    SYSCALL_VIDEO_PALETTE     = 29, // ebx = uint8_t[VIDEO_PALETTE_SIZE], (r, g, b) 0..63 per colour
     SYSCALL_COUNT
 };
+
+// SYSCALL_VIDEO_SET_MODE modes. The text console returns automatically when the process exits
+#define VIDEO_MODE_TEXT     0
+#define VIDEO_MODE_GRAPHICS 1 // 320x200, 256 colours
+
+#define VIDEO_WIDTH        320
+#define VIDEO_HEIGHT       200
+#define VIDEO_FRAME_SIZE   (VIDEO_WIDTH * VIDEO_HEIGHT)
+#define VIDEO_PALETTE_SIZE (256 * 3)
 
 // SYSCALL_GETCHAR flags
 #define GETCHAR_BLOCKING 0x1 // sleep until a key is pressed instead of returning 0
